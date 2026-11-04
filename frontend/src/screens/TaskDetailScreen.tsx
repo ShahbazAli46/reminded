@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
   SafeAreaView,
+  Alert,
   View,
   Text,
   StyleSheet,
@@ -23,6 +24,8 @@ import { Button } from '../components/common/Button';
 import { AudioPlayer } from '../components/common/AudioPlayer';
 import { VoiceNoteRecorder, AudioNoteData } from '../components/common/VoiceNoteRecorder';
 import { api } from '../services/apiClient';
+import { ChatSocket } from '../services/chatSocket';
+import { CryptoService } from '../services/cryptoService';
 
 interface TaskDetailScreenProps {
   onBack?: () => void;
@@ -34,6 +37,9 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
     activeTaskId,
     chatMessages,
     sendChatMessage,
+    receiveChatMessage,
+    authToken,
+    currentUser,
     retryChatMessage,
     updateTaskStatus,
     openImageViewer,
@@ -45,10 +51,39 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
   const [isRecordingVoiceNote, setIsRecordingVoiceNote] = useState(false);
   const [audioNote, setAudioNote] = useState<AudioNoteData | null>(null);
+  const [isOtherTyping, setIsOtherTyping] = useState(false);
   const flatListRef = useRef<FlatList>(null);
+  const chatSocketRef = useRef<ChatSocket | null>(null);
+  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const taskKeyRef = useRef<Uint8Array | null>(null);
 
   const currentTask = tasks.find((t) => t.id === activeTaskId) || tasks[0];
-  const messages = chatMessages[currentTask.id] || [];
+  const messages = currentTask ? (chatMessages[currentTask.id] || []) : [];
+
+  useEffect(() => {
+    if (!currentTask) return;
+
+    let disposed = false;
+    void CryptoService.loadTaskKey(currentTask.id).then((taskKey) => {
+      if (disposed || !taskKey) return;
+      taskKeyRef.current = taskKey;
+      const chatSocket = new ChatSocket(currentTask.id, currentUser?.id, taskKey, {
+        onMessage: (message) => receiveChatMessage(currentTask.id, message),
+        onTyping: setIsOtherTyping,
+      });
+      chatSocketRef.current = chatSocket;
+      chatSocket.connect();
+    });
+
+    return () => {
+      disposed = true;
+      chatSocketRef.current?.close();
+      chatSocketRef.current = null;
+      taskKeyRef.current = null;
+      setIsOtherTyping(false);
+      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    };
+  }, [currentTask?.id, authToken, currentUser?.id, receiveChatMessage]);
 
   useEffect(() => {
     const showSub = Keyboard.addListener(
@@ -86,39 +121,66 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
     }
   };
 
+  if (!currentTask) {
+    return (
+      <SafeAreaView style={[styles.container, { backgroundColor: colors.bgScreen }]}>
+        <View style={styles.missingTask}>
+          <Ionicons name="alert-circle-outline" size={36} color={colors.textMuted} />
+          <Text style={[styles.missingTaskTitle, { color: colors.textPrimary }]}>Reminder unavailable</Text>
+          <Text style={[styles.missingTaskText, { color: colors.textSecondary }]}>This reminder is no longer available.</Text>
+          <TouchableOpacity onPress={handleGoBack} style={styles.missingTaskButton} accessibilityRole="button" accessibilityLabel="Go back to reminders">
+            <Text style={[styles.missingTaskButtonText, { color: colors.primary }]}>Back to reminders</Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
   const handleSend = () => {
     if (!inputMessage.trim()) return;
-    sendChatMessage(currentTask.id, inputMessage.trim(), 'text');
+    const text = inputMessage.trim();
+    const taskKey = taskKeyRef.current;
+    if (!taskKey) {
+      console.warn('Chat encryption key is unavailable; message was not sent');
+      return;
+    }
+    void CryptoService.encryptText(text, taskKey).then((encrypted) => {
+      const sent = chatSocketRef.current?.sendMessage({
+        messageType: 'text',
+        encryptedContent: encrypted.ciphertext,
+        contentIv: encrypted.iv,
+      });
+      if (!sent) {
+        sendChatMessage(currentTask.id, text, 'text');
+        void api.postComment(currentTask.id, {
+          messageType: 'text',
+          encryptedContent: encrypted.ciphertext,
+          contentIv: encrypted.iv,
+        }).catch((error) => console.warn('Chat fallback send failed', error));
+      }
+    }).catch((error) => console.warn('Chat encryption failed', error));
+    chatSocketRef.current?.setTyping(false);
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
     setInputMessage('');
     setTimeout(() => {
       flatListRef.current?.scrollToEnd({ animated: true });
     }, 100);
   };
 
-  const handleSendVoiceNote = async (data: AudioNoteData) => {
-    try {
-      // 1. Upload the audio file to the backend
-      const uploadRes = await api.uploadMedia(data.uri, 'audio/m4a');
-      const fileUrl = uploadRes.data.url;
-
-      // 2. Post as a voice comment
-      // We pass the URL in encryptedContent (as it's standard for media URLs before full E2EE media is implemented)
-      await api.postComment(currentTask.id, {
-        messageType: 'voice',
-        encryptedContent: fileUrl,
-        contentIv: 'plain_media_iv_00',
-        voiceDurationSeconds: data.durationMs / 1000,
-      });
-
-      // Cleanup
-      setAudioNote(null);
-      setIsRecordingVoiceNote(false);
-      setTimeout(() => {
-        flatListRef.current?.scrollToEnd({ animated: true });
-      }, 100);
-    } catch (err) {
-      console.warn('Failed to upload/send voice note', err);
+  const handleInputChange = (value: string) => {
+    setInputMessage(value);
+    chatSocketRef.current?.setTyping(value.trim().length > 0);
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    if (value.trim()) {
+      typingTimerRef.current = setTimeout(() => chatSocketRef.current?.setTyping(false), 1200);
     }
+  };
+
+  const handleSendVoiceNote = async (data: AudioNoteData) => {
+    void data;
+    Alert.alert('Voice notes unavailable', 'Encrypted media support is coming before voice notes are enabled.');
+    setAudioNote(null);
+    setIsRecordingVoiceNote(false);
   };
 
   const renderHeader = () => (
@@ -289,6 +351,9 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
 
         {/* Chat Input & Action Bar Footer */}
         <View style={[styles.footerContainer, { backgroundColor: colors.bgCard, borderTopColor: colors.borderDefault }]}>
+          {isOtherTyping && (
+            <Text style={[styles.typingIndicator, { color: colors.textSecondary }]}>Typing…</Text>
+          )}
           <View
             style={[
               styles.chatInputRow,
@@ -313,7 +378,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
               placeholder="Reply to this reminder..."
               placeholderTextColor={colors.textMuted}
               value={inputMessage}
-              onChangeText={setInputMessage}
+              onChangeText={handleInputChange}
               onSubmitEditing={handleSend}
               returnKeyType="send"
             />
@@ -357,6 +422,30 @@ const styles = StyleSheet.create({
   },
   innerContainer: {
     flex: 1,
+  },
+  missingTask: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.xl,
+  },
+  missingTaskTitle: {
+    ...typography.h3,
+    marginTop: spacing.md,
+  },
+  missingTaskText: {
+    ...typography.body,
+    marginTop: spacing.xs,
+    textAlign: 'center',
+  },
+  missingTaskButton: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
+    marginTop: spacing.md,
+  },
+  missingTaskButtonText: {
+    ...typography.bodyBold,
   },
   topNav: {
     flexDirection: 'row',
@@ -451,6 +540,11 @@ const styles = StyleSheet.create({
     paddingTop: spacing.sm,
     paddingBottom: spacing.lg,
     borderTopWidth: 1,
+  },
+  typingIndicator: {
+    fontSize: 12,
+    marginBottom: spacing.xs,
+    marginLeft: spacing.xs,
   },
   chatInputRow: {
     flexDirection: 'row',

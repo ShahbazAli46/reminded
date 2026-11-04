@@ -1,13 +1,13 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyHelmet from '@fastify/helmet';
 import fastifyCors from '@fastify/cors';
-import fastifyStatic from '@fastify/static';
 import fastifyMultipart from '@fastify/multipart';
-import path from 'path';
+import fastifyWebsocket from '@fastify/websocket';
 import routes from './routes/index.js';
 import { errorHandler } from './middlewares/errorHandler.js';
 import { responseGatewayPlugin } from './middlewares/responseGateway.js';
 import { config } from './config/env.js';
+import chatRoutes from './routes/chat.routes.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -33,14 +33,10 @@ export async function buildApp(): Promise<FastifyInstance> {
     },
   });
 
+  await app.register(fastifyWebsocket);
+
   // Central Outgoing Response Gateway Plugin
   await app.register(responseGatewayPlugin);
-
-  // Serve uploaded media files statically
-  await app.register(fastifyStatic, {
-    root: path.join(process.cwd(), 'uploads'),
-    prefix: '/uploads/',
-  });
 
   // Root info route
   app.get('/', async () => {
@@ -56,6 +52,8 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   // API Routes
   await app.register(routes, { prefix: '/api' });
+
+  await app.register(chatRoutes);
 
   // 404 Not Found Handler
   app.setNotFoundHandler((request, reply) => {

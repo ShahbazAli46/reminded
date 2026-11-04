@@ -1,3 +1,4 @@
+import { SyncModel } from './sync.model.js';
 import { pool } from '../config/database.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2';
 import { hashPhoneNumber, normalizePhoneNumber } from '../utils/crypto.utils.js';
@@ -48,15 +49,15 @@ export class UserModel {
     const normalized = normalizePhoneNumber(data.phoneNumber);
     const phoneHash = hashPhoneNumber(normalized);
 
-    const [result] = await pool.query<ResultSetHeader>(
-      `INSERT INTO users (phone_number, phone_hash, public_key, name, avatar_url)
-       VALUES (?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE public_key = VALUES(public_key), updated_at = CURRENT_TIMESTAMP`,
-      [normalized, phoneHash, data.publicKey, data.name || null, data.avatarUrl || null]
-    );
-
-    const userId = result.insertId || (await this.findByPhoneNumber(normalized))?.id;
-    return (await this.findById(userId!))!;
+    return SyncModel.transaction([], async connection => {
+      await connection.query<ResultSetHeader>(
+        `INSERT INTO users (phone_number, phone_hash, public_key, name, avatar_url)
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE public_key = VALUES(public_key), updated_at = CURRENT_TIMESTAMP`,
+        [normalized, phoneHash, data.publicKey, data.name || null, data.avatarUrl || null]);
+      const [rows] = await connection.query<UserRow[]>('SELECT * FROM users WHERE phone_number = ?', [normalized]);
+      return rows[0];
+    }, normalized);
   }
 
   static async updateProfile(

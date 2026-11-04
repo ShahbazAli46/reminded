@@ -23,6 +23,7 @@ export interface NewTaskPushParams {
   dueAt: Date | string;
   dueDateText?: string | null;
   remindBefore?: string[] | null;
+  repeatPattern?: 'none' | 'daily' | 'weekly' | 'monthly';
   attachmentName?: string | null;
   audioNoteDuration?: string | null;
 }
@@ -102,7 +103,12 @@ export class FcmService {
   /**
    * Dispatch push notification to a specific device push token (FCM HTTP v1 or Expo Push Gateway)
    */
-  private static async sendToToken(token: string, payload: PushNotificationPayload, userId: number): Promise<void> {
+  private static async sendToToken(token: string, payload: PushNotificationPayload, userId: number, platform?: string): Promise<void> {
+    const backgroundAndroid = config.androidBackgroundPushEnabled && platform === 'android';
+    const data = backgroundAndroid ? {
+      ...payload.data, backgroundSync: '1', eventId: crypto.randomUUID(),
+      recipientId: String(userId), displayTitle: payload.title, displayBody: payload.body,
+    } : payload.data || {};
     // 1. If Expo Push Token (ExponentPushToken[...] / ExpoPushToken[...])
     if (token.startsWith('ExponentPushToken[') || token.startsWith('ExpoPushToken[')) {
       try {
@@ -115,10 +121,10 @@ export class FcmService {
           },
           body: JSON.stringify({
             to: token,
-            title: payload.title,
-            body: payload.body,
-            data: payload.data || {},
-            sound: 'default',
+            ...(backgroundAndroid ? { _contentAvailable: true } : {
+              title: payload.title, body: payload.body, sound: 'default',
+            }),
+            data,
             priority: 'high',
             channelId: 'reminders',
             _displayInForeground: true,
@@ -150,19 +156,19 @@ export class FcmService {
       const fcmBody = {
         message: {
           token,
-          notification: {
-            title: payload.title,
-            body: payload.body,
-          },
-          data: payload.data || {},
+          ...(!backgroundAndroid ? { notification: {
+            title: payload.title, body: payload.body,
+          } } : {}),
+          // Expo SDK 50 reads content.data from the JSON body in native FCM data.
+          data: backgroundAndroid ? { body: JSON.stringify(data) } : data,
           android: {
             priority: 'HIGH',
-            notification: {
+            ...(!backgroundAndroid ? { notification: {
               channel_id: 'reminders',
               sound: 'default',
               default_vibrate_timings: true,
               default_sound: true,
-            },
+            } } : {}),
           },
           apns: {
             payload: {
@@ -222,9 +228,9 @@ export class FcmService {
         return;
       }
 
-      const tokens = devices.map((d) => d.fcm_token).filter(Boolean);
       await Promise.allSettled(
-        tokens.map((tok) => this.sendToToken(tok, payload, userId))
+        devices.filter((device) => device.fcm_token).map((device) =>
+          this.sendToToken(device.fcm_token, payload, userId, device.platform))
       );
     } catch (err: any) {
       console.warn(`[FCM] Notification dispatch error for user ${userId}:`, err.message);
@@ -238,34 +244,21 @@ export class FcmService {
     const dueAtDate = typeof params.dueAt === 'string' ? new Date(params.dueAt) : params.dueAt;
     const isoDueAt = isNaN(dueAtDate.getTime()) ? new Date().toISOString() : dueAtDate.toISOString();
 
-    // Sanitize and cap note to 500 characters to stay safely within FCM 4KB limit
-    const notePreview = (params.note || '').slice(0, 500);
-
-    const taskTitle = params.title || 'New Reminder';
-    const sender = params.senderName || 'A contact';
-
     const dataPayload: Record<string, string> = {
       type: 'new_task',
       taskId: params.taskId,
-      title: taskTitle,
-      note: notePreview,
-      senderName: sender,
-      senderPhone: params.senderPhone || '',
-      senderInitials: params.senderInitials || '',
-      assigneeName: params.assigneeName || '',
       assigneePhone: params.assigneePhone || '',
       priority: params.priority || 'Medium',
       dueAt: isoDueAt,
       dueDateText: params.dueDateText || '',
       remindBefore: JSON.stringify(params.remindBefore || ['15 min', '5 min']),
-      attachmentName: params.attachmentName || '',
-      audioNoteDuration: params.audioNoteDuration || '',
+      repeatPattern: params.repeatPattern || 'none',
       createdAt: new Date().toISOString(),
     };
 
     await this.sendToUser(params.receiverId, {
-      title: `New reminder from ${sender}`,
-      body: `${taskTitle}${notePreview ? ` · ${notePreview}` : ''}`,
+      title: 'New reminder',
+      body: 'Open Reminder++ to view it.',
       data: dataPayload,
     });
   }

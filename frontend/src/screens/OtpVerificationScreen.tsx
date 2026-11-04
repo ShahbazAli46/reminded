@@ -1,130 +1,64 @@
-import React, { useEffect } from 'react';
-import {
-  SafeAreaView,
-  View,
-  Text,
-  TouchableOpacity,
-  StyleSheet,
-  KeyboardAvoidingView,
-  Platform,
-  TouchableWithoutFeedback,
-  Keyboard,
-  StatusBar,
-} from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import React, { useEffect, useRef, useState } from 'react';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useAppStore } from '../store/useAppStore';
-import { colors, typography, spacing, radius } from '../theme/tokens';
+import { useTheme } from '../theme/useTheme';
 import { OtpInputGroup } from '../components/otp/OtpInputGroup';
+import { AuthAction, AuthScreenLayout } from '../components/onboarding/AuthScreenLayout';
 
 export const OtpVerificationScreen: React.FC = () => {
-  const {
-    phoneNumber,
-    otpCode,
-    setOtpCode,
-    otpError,
-    setOtpError,
-    resendCountdown,
-    decrementCountdown,
-    resetCountdown,
-    verifyOtp,
-    sendOtp,
-    navigateTo,
-  } = useAppStore();
+  const { phoneNumber, otpCode, setOtpCode, otpError, resendCountdown, decrementCountdown, resetCountdown, verifyOtp, sendOtp, navigateTo, isLoadingAuth } = useAppStore();
+  const { colors } = useTheme();
+  const palette = colors.welcome;
+  const verifying = useRef(false);
+  const [resending, setResending] = useState(false);
 
   useEffect(() => {
-    const timer = setInterval(() => {
-      decrementCountdown();
-    }, 1000);
+    const timer = setInterval(decrementCountdown, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [decrementCountdown]);
 
-  const handleOtpChange = async (val: string) => {
-    setOtpCode(val);
-    if (val.length === 6) {
-      const result = await verifyOtp(val);
-      if (result.success) {
-        navigateTo('ProfileSetup');
-      }
-    }
+  useEffect(() => { if (!phoneNumber) navigateTo('PhoneEntry'); }, [phoneNumber, navigateTo]);
+
+  const handleVerify = async (code = otpCode) => {
+    if (code.length !== 6 || !phoneNumber || verifying.current || isLoadingAuth || resending) return;
+    verifying.current = true;
+    try {
+      const result = await verifyOtp(code);
+      if (result.success && useAppStore.getState().currentScreen === 'OtpVerification') navigateTo(result.isNewUser ? 'ProfileSetup' : 'TaskList');
+    } finally { verifying.current = false; }
   };
 
-  const formattedPhone = phoneNumber || '+92 301 2345678';
+  const handleResend = async () => {
+    if (!phoneNumber || resendCountdown > 0 || isLoadingAuth || resending) return;
+    setResending(true);
+    try {
+      if (await sendOtp(phoneNumber)) { setOtpCode(''); resetCountdown(); }
+    } finally { setResending(false); }
+  };
 
-  return (
-    <SafeAreaView style={styles.container}>
-      <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
-        <KeyboardAvoidingView
-          style={styles.innerContainer}
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        >
-          <View>
-            <View style={styles.headerRow}>
-              <TouchableOpacity
-                onPress={() => navigateTo('PhoneEntry')}
-                style={styles.backButton}
-                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                accessibilityRole="button"
-                accessibilityLabel="Go back"
-              >
-                <Ionicons name="arrow-back" size={24} color={colors.textPrimary} />
-              </TouchableOpacity>
-            </View>
-
-            <Text style={styles.title}>Enter the code</Text>
-            <Text style={styles.subtitle}>
-              We sent a 6-digit code to {formattedPhone}.
-            </Text>
-
-            <OtpInputGroup
-              value={otpCode}
-              onChange={handleOtpChange}
-              hasError={otpError}
-              errorMessage="That code doesn't look right. Try again."
-              resendCountdown={resendCountdown}
-              onResendPress={() => {
-                resetCountdown();
-                setOtpCode('');
-                if (phoneNumber) sendOtp(phoneNumber);
-              }}
-            />
-          </View>
-        </KeyboardAvoidingView>
-      </TouchableWithoutFeedback>
-    </SafeAreaView>
-  );
+  return <AuthScreenLayout title="Check your messages" description="Enter the 6-digit code sent to your phone."
+    onBack={() => navigateTo('PhoneEntry')}
+    footer={<>
+      <AuthAction title="Verify code" onPress={() => handleVerify()} disabled={otpCode.length !== 6 || resending} loading={isLoadingAuth && !resending} />
+      <Text style={[styles.footerNote, { color: palette.muted }]}>Your reminders are one step away.</Text>
+    </>}>
+    <View style={styles.phoneRow}>
+      <Text style={[styles.phone, { color: colors.textPrimary }]}>{phoneNumber}</Text>
+      <TouchableOpacity onPress={() => navigateTo('PhoneEntry')} style={styles.changeNumber} disabled={isLoadingAuth || resending}
+        accessibilityRole="button" accessibilityLabel="Change phone number">
+        <Text style={[styles.changeText, { color: palette.accent }]}>Change number</Text>
+      </TouchableOpacity>
+    </View>
+    <OtpInputGroup value={otpCode} onChange={(value) => { setOtpCode(value); if (value.length === 6) handleVerify(value); }}
+      hasError={otpError} errorMessage="That code doesn't look right. Try again."
+      resendCountdown={resendCountdown} onResendPress={handleResend} disabled={isLoadingAuth || resending} />
+  </AuthScreenLayout>;
 };
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.bgScreen,
-    paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0,
-  },
-  innerContainer: {
-    flex: 1,
-    paddingHorizontal: spacing.xxl,
-    paddingTop: spacing.lg,
-    justifyContent: 'space-between',
-  },
-  headerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: spacing.xl,
-  },
-  backButton: {
-    width: 44,
-    height: 44,
-    justifyContent: 'center',
-  },
-  title: {
-    ...typography.h1,
-    fontSize: 28,
-    color: colors.textPrimary,
-    marginBottom: spacing.xs,
-  },
-  subtitle: {
-    ...typography.body,
-    color: colors.textSecondary,
-    marginBottom: spacing.xl,
-  },
+  phoneRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 12, marginBottom: 20 },
+  phone: { fontSize: 15, lineHeight: 22, fontFamily: 'Roboto_500Medium' },
+  changeNumber: { minHeight: 44, justifyContent: 'center' },
+  changeText: { fontSize: 13, lineHeight: 20, fontFamily: 'Roboto_500Medium' },
+  footerNote: { fontSize: 11, lineHeight: 18, textAlign: 'center', marginTop: 16 },
 });

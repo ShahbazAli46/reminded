@@ -40,7 +40,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
   onAttach,
 }) => {
   const { colors, isDark } = useTheme();
-  const [filterMode, setFilterMode] = useState<'original' | 'scanned'>('scanned');
+  const [filterMode, setFilterMode] = useState<'original' | 'scanned'>('original');
   const [currentUri, setCurrentUri] = useState<string | null>(imageUri);
   const [isProcessing, setIsProcessing] = useState(false);
 
@@ -48,7 +48,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
   React.useEffect(() => {
     if (imageUri) {
       setCurrentUri(imageUri);
-      setFilterMode('scanned');
+      setFilterMode('original');
     }
   }, [imageUri]);
 
@@ -69,12 +69,37 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
     }
   };
 
+  const handleSelectMode = async (mode: 'original' | 'scanned') => {
+    if (mode === 'original' || !currentUri || filterMode === 'scanned') {
+      setFilterMode(mode);
+      return;
+    }
+
+    setIsProcessing(true);
+    try {
+      // Keep attachments lightweight while preparing the enhanced document preview.
+      // The preview treatment below improves contrast without changing the source photo.
+      const result = await ImageManipulator.manipulateAsync(
+        currentUri,
+        [{ resize: { width: 1800 } }],
+        { compress: 0.84, format: ImageManipulator.SaveFormat.JPEG }
+      );
+      setCurrentUri(result.uri);
+      setFilterMode('scanned');
+    } catch (err) {
+      console.warn('Document enhancement failed:', err);
+      setFilterMode('scanned');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
   const handleConfirmAttach = () => {
     if (!currentUri) return;
     onAttach({
       uri: currentUri,
       mode: filterMode,
-      fileName: filterMode === 'scanned' ? 'scanned_document.jpg' : 'captured_photo.jpg',
+      fileName: filterMode === 'scanned' ? 'enhanced_document.jpg' : 'captured_photo.jpg',
     });
     onClose();
   };
@@ -107,7 +132,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
           </TouchableOpacity>
 
           <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>
-            Document Scanner
+            Review attachment
           </Text>
 
           <TouchableOpacity
@@ -122,12 +147,12 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
           </TouchableOpacity>
         </View>
 
-        {/* Filter Toggle Segmented Bar */}
+        {/* Review mode toggle */}
         <View style={[styles.filterBarWrapper, { backgroundColor: colors.bgCard }]}>
           <View style={[styles.filterSegment, { backgroundColor: colors.bgSubtle }]}>
             {/* Original Option */}
             <TouchableOpacity
-              onPress={() => setFilterMode('original')}
+              onPress={() => handleSelectMode('original')}
               style={[
                 styles.filterTab,
                 filterMode === 'original' && [
@@ -155,9 +180,9 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
               </Text>
             </TouchableOpacity>
 
-            {/* Scanned / CamScanner Option */}
+            {/* Enhanced scan option */}
             <TouchableOpacity
-              onPress={() => setFilterMode('scanned')}
+              onPress={() => handleSelectMode('scanned')}
               style={[
                 styles.filterTab,
                 filterMode === 'scanned' && [
@@ -181,7 +206,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
                     : [styles.filterTabTextDefault, { color: colors.textSecondary }],
                 ]}
               >
-                Scanned (CamScanner)
+                Enhanced scan
               </Text>
             </TouchableOpacity>
           </View>
@@ -197,7 +222,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
                 : [styles.documentFrameOriginal, { borderColor: colors.borderDefault }],
             ]}
           >
-            {/* CamScanner Corner Guide Brackets */}
+            {/* Scan framing guides */}
             {filterMode === 'scanned' && (
               <>
                 <View style={[styles.cornerBracket, styles.cornerTopLeft, { borderColor: colors.primary }]} />
@@ -230,7 +255,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
                   resizeMode="contain"
                 />
 
-                {/* CamScanner Magic Contrast Overlay */}
+                {/* Lightweight preview treatment for the enhanced mode */}
                 {filterMode === 'scanned' && (
                   <View
                     pointerEvents="none"
@@ -268,8 +293,8 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
               ]}
             >
               {filterMode === 'scanned'
-                ? 'CamScanner Clear · Background whitened & text enhanced'
-                : 'Original Photo · Natural color capture'}
+                ? 'Enhanced scan · clearer text and a cleaner background'
+                : 'Original photo · keep the natural colors'}
             </Text>
           </View>
         </View>
@@ -282,7 +307,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
           ]}
         >
           <Button
-            title={`Attach as ${filterMode === 'scanned' ? 'Scanned Document' : 'Original Photo'}`}
+            title={`Attach ${filterMode === 'scanned' ? 'Enhanced Scan' : 'Original Photo'}`}
             onPress={handleConfirmAttach}
             style={styles.attachButton}
           />
@@ -386,7 +411,7 @@ const styles = StyleSheet.create({
     height: '100%',
   },
   scannedFilterEffect: {
-    // CamScanner sharp text & high contrast styling
+    // Sharper, higher-contrast preview for document attachments
     opacity: 0.96,
   },
   scannedContrastScrim: {

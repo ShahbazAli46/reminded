@@ -20,7 +20,15 @@ export const Avatar: React.FC<AvatarProps> = ({
   onPress,
   accessibilityLabel,
 }) => {
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
+  const tones = [
+    { background: colors.primaryLight, text: colors.primaryDark },
+    { background: colors.priority.Medium.bg, text: colors.priority.Medium.text },
+    { background: colors.priority.High.bg, text: colors.priority.High.text },
+    { background: colors.priority.Low.bg, text: colors.priority.Low.text },
+  ];
+  const toneIndex = Array.from(initials || '').reduce((sum, letter) => sum + letter.charCodeAt(0), 0) % tones.length;
+  const tone = tones[toneIndex];
 
   const fontSize = Math.round(size * 0.38);
   const badgeSize = Math.max(24, Math.round(size * 0.28));
@@ -34,8 +42,8 @@ export const Avatar: React.FC<AvatarProps> = ({
           width: size,
           height: size,
           borderRadius: size / 2,
-          backgroundColor: isDark ? '#202C33' : '#E9EDEF',
-          borderColor: isDark ? '#2A3942' : '#D1D7DB',
+          backgroundColor: initials && !source ? tone.background : colors.bgSubtle,
+          borderColor: colors.borderLight,
         },
         !source && !initials ? styles.avatarContainerEmpty : null,
       ]}
@@ -51,7 +59,7 @@ export const Avatar: React.FC<AvatarProps> = ({
             styles.initialsText,
             {
               fontSize,
-              color: isDark ? '#E9EDEF' : '#54656F',
+              color: tone.text,
             },
           ]}
         >

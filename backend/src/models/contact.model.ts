@@ -1,3 +1,4 @@
+import { SyncModel, contactSelect } from './sync.model.js';
 import { pool } from '../config/database.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2';
 
@@ -36,12 +37,16 @@ export class ContactModel {
    * Create or update relation status (e.g. accept, decline, block, mute)
    */
   static async setRelation(senderId: number, receiverId: number, status: RelationStatus): Promise<void> {
-    await pool.query(
-      `INSERT INTO contacts_relations (sender_id, receiver_id, status)
-       VALUES (?, ?, ?)
-       ON DUPLICATE KEY UPDATE status = VALUES(status), updated_at = CURRENT_TIMESTAMP`,
-      [senderId, receiverId, status]
-    );
+    await SyncModel.transaction([senderId, receiverId], async (connection, users) => {
+      await connection.query(
+        `INSERT INTO contacts_relations (sender_id, receiver_id, status)
+         VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE status = VALUES(status), updated_at = CURRENT_TIMESTAMP`,
+        [senderId, receiverId, status]
+      );
+      const [rows] = await connection.query<RowDataPacket[]>(`${contactSelect} WHERE r.sender_id = ? AND r.receiver_id = ?`, [senderId, receiverId]);
+      for (const userId of users) await SyncModel.append(connection, userId, 'contact', rows[0]);
+    });
   }
 
   /**

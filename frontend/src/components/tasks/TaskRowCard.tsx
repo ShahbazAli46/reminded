@@ -5,8 +5,8 @@ import { useTheme } from '../../theme/useTheme';
 import { Avatar } from '../common/Avatar';
 import { PriorityLevel } from '../common/PriorityTag';
 import { TaskStatus } from '../common/StatusBadge';
-import { StatusBadge } from '../common/StatusBadge';
-import { PriorityTag } from '../common/PriorityTag';
+import { reminderDueLabel, reminderGroup } from '../../utils/reminders';
+import type { RepeatPattern } from '../common/RepeatPickerModal';
 
 export interface TaskItem {
   id: string;
@@ -15,11 +15,14 @@ export interface TaskItem {
   assignerInitials: string;
   assigneeName: string;
   assigneeInitials: string;
+  assignerPhone?: string;
+  assigneePhone?: string;
   isCreatedByMe: boolean;
   dueDateText: string;
   dueAt?: string;
   completedAt?: string;
   remindBefore?: string[];
+  repeatPattern?: RepeatPattern;
   deliveryStatus?: 'sent' | 'delivered' | 'notified' | 'opened';
   note?: string;
   lastMessage?: string;
@@ -27,13 +30,20 @@ export interface TaskItem {
   status: TaskStatus;
   priority: PriorityLevel;
   attachmentName?: string;
+  attachmentObjectId?: string;
+  attachmentIv?: string;
   audioNoteDuration?: string;
   audioNoteUri?: string;
+  audioObjectId?: string;
+  audioIv?: string;
 }
 
 interface TaskRowCardProps {
   task: TaskItem;
   onPress: () => void;
+  onMarkDone?: () => void;
+  replyCount?: number;
+  now?: Date;
 }
 
 /**
@@ -83,265 +93,94 @@ export const StatusTicks: React.FC<{
   );
 };
 
-export const TaskRowCard: React.FC<TaskRowCardProps> = ({ task, onPress }) => {
+export const TaskRowCard: React.FC<TaskRowCardProps> = ({ task, onPress, onMarkDone, replyCount = 0, now }) => {
   const { colors } = useTheme();
-
-  const personName = task.isCreatedByMe
-    ? `To ${task.assigneeName}`
-    : `From ${task.assignerName}`;
-
-  const personInitials = task.isCreatedByMe
-    ? task.assigneeInitials
-    : task.assignerInitials;
-
-  const priorityColor =
-    task.priority === 'High'
-      ? colors.priority.High.dot
-      : task.priority === 'Medium'
-      ? colors.priority.Medium.dot
-      : colors.priority.Low.dot;
-
-  const activeTickStatus = task.deliveryStatus || task.lastMessageStatus || 'sent';
+  const group = reminderGroup(task, now);
+  const overdue = group === 'Overdue';
+  const closed = ['Completed', 'Cancelled', 'Declined'].includes(group);
+  const personName = task.isCreatedByMe ? `To ${task.assigneeName}` : `From ${task.assignerName}`;
+  const personInitials = task.isCreatedByMe ? task.assigneeInitials : task.assignerInitials;
+  const canMarkDone = !task.isCreatedByMe && (task.status === 'Upcoming' || task.status === 'Pending');
+  const dueColor = overdue ? colors.textError : closed ? colors.textSecondary : colors.primary;
+  const deliveryLabel = task.deliveryStatus === 'opened' ? 'Seen'
+    : task.deliveryStatus === 'notified' ? 'Reminder delivered'
+    : task.deliveryStatus === 'delivered' ? 'Delivered' : undefined;
 
   return (
-    <TouchableOpacity
-      activeOpacity={0.75}
-      onPress={onPress}
-      style={[
-        styles.cardContainer,
-        {
-          backgroundColor: colors.bgCard,
-          borderColor: colors.borderDefault,
-        },
-      ]}
-      accessibilityRole="button"
-    >
-      {/* Top Meta & Badges Row */}
-      <View style={styles.topMetaRow}>
-        <View style={styles.personContainer}>
-          <Avatar initials={personInitials} size={22} />
-          <Text style={[styles.personNameText, { color: colors.textPrimary }]} numberOfLines={1}>
-            {personName}
-          </Text>
-          <Text style={[styles.metaDot, { color: colors.textMuted }]}>•</Text>
-          <View style={styles.dueRow}>
-            <Ionicons name="time-outline" size={12} color={colors.textSecondary} style={{ marginRight: 3 }} />
-            <Text style={[styles.dueDateText, { color: colors.textSecondary }]} numberOfLines={1}>
-              {task.dueDateText}
-            </Text>
-            {task.isCreatedByMe ? (
-              <View style={{ marginLeft: 6 }}>
-                <StatusTicks status={activeTickStatus} size={13} />
+    <View style={[
+      styles.card,
+      { backgroundColor: colors.bgCard, borderColor: colors.borderDefault },
+      overdue && { borderLeftWidth: 3, borderLeftColor: colors.textError },
+    ]}>
+      <TouchableOpacity onPress={onPress} activeOpacity={0.75} accessibilityRole="button"
+        accessibilityLabel={`${task.title}. ${reminderDueLabel(task, now)}. ${personName}. ${group}.`}
+        style={styles.mainContent}>
+        <View style={styles.titleRow}>
+          <Text style={[styles.title, { color: colors.textPrimary }]} numberOfLines={2}>{task.title}</Text>
+          {task.priority === 'High' && !closed && (
+            <View accessibilityLabel="High priority" style={styles.flag}>
+              <Ionicons name="flag" size={19} color={colors.priority.Medium.dot} />
+            </View>
+          )}
+        </View>
+        <View style={styles.dueRow}>
+          <Ionicons name={group === 'Completed' ? 'checkmark-circle-outline' : 'time-outline'} size={18} color={dueColor} />
+          <Text style={[styles.dueText, { color: dueColor }]}>{reminderDueLabel(task, now)}</Text>
+        </View>
+        {!['Overdue', 'Today', 'Upcoming'].includes(group) && (
+          <Text style={[styles.stateText, { color: group === 'Completed' ? colors.status.Completed.text : colors.textSecondary }]}>{group}</Text>
+        )}
+      </TouchableOpacity>
+      <View style={styles.footer}>
+        <TouchableOpacity onPress={onPress} activeOpacity={0.75} style={styles.person}
+          accessibilityRole="button" accessibilityLabel={`Open reminder ${personName}`}>
+          <Avatar initials={personInitials} size={30} />
+          <Text style={[styles.personText, { color: colors.textSecondary }]} numberOfLines={1}>{personName}</Text>
+        </TouchableOpacity>
+        <View style={styles.metadata}>
+          {replyCount > 0 ? (
+            <TouchableOpacity onPress={onPress} style={styles.replyButton} accessibilityRole="button"
+              accessibilityLabel={`Open ${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}`}>
+              <Ionicons name="chatbubble-outline" size={17} color={colors.textSecondary} />
+              <Text style={[styles.metaText, { color: colors.textSecondary }]}>{replyCount} {replyCount === 1 ? 'reply' : 'replies'}</Text>
+            </TouchableOpacity>
+          ) : (task.attachmentName || task.audioNoteDuration) ? (
+            <Ionicons name={task.attachmentName ? 'attach-outline' : 'mic-outline'} size={18}
+              color={colors.textSecondary} accessibilityLabel={task.attachmentName ? 'Has attachment' : 'Has voice note'} />
+          ) : null}
+          {canMarkDone && onMarkDone && (
+            <TouchableOpacity onPress={onMarkDone} style={styles.doneTarget} activeOpacity={0.7}
+              accessibilityRole="button" accessibilityLabel={`Mark ${task.title} done`}>
+              <View style={[styles.doneCircle, { borderColor: colors.textSecondary }]}>
+                <Ionicons name="checkmark" size={20} color={colors.textSecondary} />
               </View>
-            ) : null}
-          </View>
-        </View>
-
-        <View style={styles.badgeGroup}>
-          <PriorityTag priority={task.priority} />
-        </View>
-      </View>
-
-      {/* Main Title & Status */}
-      <View style={styles.titleSection}>
-        <Text style={[styles.titleText, { color: colors.textPrimary }]} numberOfLines={2}>
-          {task.title}
-        </Text>
-        <View style={styles.statusBadgeWrapper}>
-          <StatusBadge status={task.status} />
+            </TouchableOpacity>
+          )}
+          {task.isCreatedByMe && deliveryLabel && !closed && replyCount === 0 && (
+            <Text style={[styles.metaText, { color: colors.textSecondary }]}>{deliveryLabel}</Text>
+          )}
         </View>
       </View>
-
-      {/* Inset Note Preview */}
-      {task.note ? (
-        <View
-          style={[
-            styles.noteBox,
-            {
-              backgroundColor: colors.bgCardSubtle,
-              borderLeftColor: priorityColor,
-            },
-          ]}
-        >
-          <Text style={[styles.noteText, { color: colors.textSecondary }]} numberOfLines={2}>
-            {task.note}
-          </Text>
-        </View>
-      ) : null}
-
-      {/* Attachment Badges Row (Document / Voice Note) */}
-      {task.attachmentName || task.audioNoteDuration ? (
-        <View style={styles.attachmentsRow}>
-          {task.attachmentName ? (
-            <View
-              style={[
-                styles.attachmentChip,
-                { backgroundColor: colors.bgSubtle, borderColor: colors.borderDefault },
-              ]}
-            >
-              <Ionicons name="document-text" size={12} color={colors.primary} style={{ marginRight: 4 }} />
-              <Text style={[styles.attachmentChipText, { color: colors.textSecondary }]} numberOfLines={1}>
-                {task.attachmentName}
-              </Text>
-            </View>
-          ) : null}
-
-          {task.audioNoteDuration ? (
-            <View
-              style={[
-                styles.attachmentChip,
-                { backgroundColor: colors.bgSubtle, borderColor: colors.borderDefault },
-              ]}
-            >
-              <Ionicons name="mic" size={12} color={colors.primary} style={{ marginRight: 4 }} />
-              <Text style={[styles.attachmentChipText, { color: colors.textSecondary }]}>
-                Voice note ({task.audioNoteDuration})
-              </Text>
-            </View>
-          ) : null}
-        </View>
-      ) : null}
-
-      {/* Chat Footer with snippet & read receipt ticks */}
-      {task.lastMessage ? (
-        <View style={[styles.lastMessageRow, { borderTopColor: colors.borderLight }]}>
-          <View style={styles.messageContent}>
-            <Ionicons
-              name="chatbubble-ellipses"
-              size={13}
-              color={colors.primary}
-              style={{ marginRight: 6 }}
-            />
-            <Text style={[styles.lastMessageText, { color: colors.textSecondary }]} numberOfLines={1}>
-              {task.lastMessage}
-            </Text>
-          </View>
-          <View style={styles.checkWrapper}>
-            <StatusTicks status={task.lastMessageStatus || activeTickStatus} size={15} />
-          </View>
-        </View>
-      ) : null}
-    </TouchableOpacity>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
-  cardContainer: {
-    borderRadius: 16,
-    padding: 15,
-    marginVertical: 5,
-    borderWidth: 1,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 2,
-  },
-  topMetaRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  personContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-    marginRight: 8,
-  },
-  personNameText: {
-    fontSize: 12,
-    fontWeight: '600',
-    marginLeft: 6,
-  },
-  metaDot: {
-    marginHorizontal: 5,
-    fontSize: 11,
-  },
-  dueRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexShrink: 1,
-  },
-  dueDateText: {
-    fontSize: 11,
-    fontWeight: '500',
-  },
-  badgeGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  titleSection: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: 6,
-  },
-  titleText: {
-    fontSize: 15,
-    fontWeight: '700',
-    lineHeight: 21,
-    letterSpacing: -0.2,
-    flex: 1,
-    marginRight: 8,
-  },
-  statusBadgeWrapper: {
-    marginTop: 1,
-  },
-  noteBox: {
-    borderRadius: 10,
-    paddingHorizontal: 11,
-    paddingVertical: 8,
-    borderLeftWidth: 3,
-    marginVertical: 4,
-  },
-  noteText: {
-    fontSize: 13,
-    lineHeight: 18,
-  },
-  attachmentsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    marginTop: 6,
-  },
-  attachmentChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    borderWidth: 1,
-    marginRight: 6,
-    marginBottom: 4,
-  },
-  attachmentChipText: {
-    fontSize: 11,
-    fontWeight: '500',
-  },
-  lastMessageRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 6,
-    paddingTop: 8,
-    borderTopWidth: 1,
-  },
-  messageContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-    marginRight: 8,
-  },
-  lastMessageText: {
-    fontSize: 12,
-    fontWeight: '500',
-    flex: 1,
-  },
-  checkWrapper: {
-    marginLeft: 4,
-  },
-  tripleTicksRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
+  card: { borderWidth: 1, borderRadius: 14, marginBottom: 8, overflow: 'hidden' },
+  mainContent: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 6, minHeight: 72 },
+  titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  title: { flex: 1, fontSize: 15, lineHeight: 20, fontFamily: 'Roboto_500Medium', letterSpacing: -0.1 },
+  flag: { paddingTop: 2 },
+  dueRow: { flexDirection: 'row', alignItems: 'center', marginTop: 8, gap: 6 },
+  dueText: { fontSize: 13, lineHeight: 18, flexShrink: 1, fontFamily: 'Roboto_400Regular' },
+  stateText: { fontSize: 11, lineHeight: 16, marginTop: 5, fontFamily: 'Roboto_500Medium' },
+  footer: { paddingLeft: 16, paddingRight: 8, paddingBottom: 7, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  person: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 40, gap: 7 },
+  personText: { fontSize: 12, fontFamily: 'Roboto_400Regular', flexShrink: 1 },
+  metadata: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 },
+  replyButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  metaText: { fontSize: 11, lineHeight: 16, flexShrink: 1 },
+  doneTarget: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  doneCircle: { width: 30, height: 30, borderRadius: 15, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  tripleTicksRow: { flexDirection: 'row', alignItems: 'center' },
 });

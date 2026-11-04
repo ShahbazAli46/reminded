@@ -186,6 +186,40 @@ async function applyMigrations(connection: mysql.Connection): Promise<void> {
     `ALTER TABLE tasks MODIFY COLUMN read_state ENUM('sent', 'delivered', 'notified', 'opened') NOT NULL DEFAULT 'sent';`
   );
 
+  // 10. Persist custom notification offsets for cursor/new-device restoration.
+  await safeQuery(
+    'Add tasks.remind_before notification offsets',
+    'ALTER TABLE tasks ADD COLUMN remind_before JSON DEFAULT NULL;'
+  );
+
+  await safeQuery(
+    'Add tasks.repeat_pattern local recurrence',
+    "ALTER TABLE tasks ADD COLUMN repeat_pattern ENUM('none', 'daily', 'weekly', 'monthly') NOT NULL DEFAULT 'none';"
+  );
+
+  await safeQuery(
+    'Add tasks.completed_at retention timestamp',
+    'ALTER TABLE tasks ADD COLUMN completed_at DATETIME DEFAULT NULL;'
+  );
+
+  await safeQuery(
+    'Backfill tasks.completed_at for existing completed tasks',
+    "UPDATE tasks SET completed_at = updated_at WHERE status IN ('completed', 'cancelled') AND completed_at IS NULL;"
+  );
+
+  await safeQuery(
+    'Create task_media object reference table',
+    `CREATE TABLE IF NOT EXISTS task_media (
+      task_id VARCHAR(64) NOT NULL,
+      object_id CHAR(36) NOT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (task_id, object_id),
+      UNIQUE KEY uniq_task_media_object (object_id),
+      INDEX idx_task_media_task (task_id),
+      FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;`
+  );
+
   console.log('✅ Schema refinements applied successfully.');
 }
 

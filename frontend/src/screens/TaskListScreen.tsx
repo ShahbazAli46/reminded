@@ -1,338 +1,158 @@
-import React, { useEffect, useRef, useState } from 'react';
-import {
-  SafeAreaView,
-  View,
-  Text,
-  StyleSheet,
-  FlatList,
-  ScrollView,
-  TextInput,
-  TouchableOpacity,
-  Animated,
-  Platform,
-  StatusBar,
-} from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { AppState, Platform, SafeAreaView, ScrollView, SectionList, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppStore } from '../store/useAppStore';
 import { useTheme } from '../theme/useTheme';
+import { TaskRowCard } from '../components/tasks/TaskRowCard';
+import { PersonFilterSheet } from '../components/tasks/PersonFilterSheet';
 import { FilterChip } from '../components/common/FilterChip';
-import { TaskRowCard, TaskItem } from '../components/tasks/TaskRowCard';
 import { Avatar } from '../components/common/Avatar';
 import { BottomTabBar } from '../components/navigation/BottomTabBar';
 import { getInitials } from '../utils/initials';
+import { dueTimestamp, REMINDER_FILTERS, REMINDER_GROUPS, reminderGroup, reminderPerson } from '../utils/reminders';
 
 export const TaskListScreen: React.FC = () => {
-  const {
-    segmentIndex,
-    selectedFilter,
-    setSelectedFilter,
-    tasks,
-    selectTask,
-    navigateTo,
-    profileName,
-    profilePhoto,
-    currentUser,
-    notificationsEnabled,
-    toggleNotifications,
-  } = useAppStore();
-
+  const { segmentIndex, setSegmentIndex, selectedFilter, setSelectedFilter, selectedPersonKey, setSelectedPersonKey,
+    tasks, contacts, chatMessages, selectTask, updateTaskStatus, navigateTo, profileName, profilePhoto, currentUser,
+    pendingRequests, notificationsEnabled, toggleNotifications, syncData, isSyncing, syncError } = useAppStore();
   const { colors } = useTheme();
   const [searchQuery, setSearchQuery] = useState('');
+  const [showPeople, setShowPeople] = useState(false);
+  const [now, setNow] = useState(() => new Date());
 
-  const filterOptions: Array<'All' | 'Upcoming' | 'Pending' | 'Completed'> = [
-    'All',
-    'Upcoming',
-    'Pending',
-    'Completed',
-  ];
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30_000);
+    const subscription = AppState.addEventListener('change', (state) => { if (state === 'active') setNow(new Date()); });
+    return () => { clearInterval(timer); subscription.remove(); };
+  }, []);
 
-  const displayName = currentUser?.name || profileName || 'Shahbaz Ali';
-  const initials = getInitials(displayName);
+  const segmentTasks = tasks.filter((task) => task.isCreatedByMe === (segmentIndex === 1));
+  const people = [...new Map(segmentTasks.map((task) => {
+    const person = reminderPerson(task, contacts);
+    return [person.key, person] as const;
+  })).values()].sort((a, b) => a.name.localeCompare(b.name));
+  const query = searchQuery.trim().toLocaleLowerCase();
+  const filteredTasks = segmentTasks.filter((task) => {
+    if (selectedPersonKey && reminderPerson(task, contacts).key !== selectedPersonKey) return false;
+    if (selectedFilter !== 'All' && reminderGroup(task, now) !== selectedFilter) return false;
+    return !query || `${task.title} ${task.note || ''} ${task.assignerName} ${task.assigneeName} ${reminderPerson(task, contacts).name}`.toLocaleLowerCase().includes(query);
+  }).sort((a, b) => (dueTimestamp(a) ?? Infinity) - (dueTimestamp(b) ?? Infinity));
+  const sections = REMINDER_GROUPS.map((title) => ({ title, data: filteredTasks.filter((task) => reminderGroup(task, now) === title) }))
+    .filter((section) => section.data.length > 0);
+  const hasFilters = selectedFilter !== 'All' || selectedPersonKey !== null || searchQuery.length > 0;
+  const clearFilters = () => { setSelectedFilter('All'); setSelectedPersonKey(null); setSearchQuery(''); };
 
-  // Filter tasks based on segment (Assigned vs Created), filter chip, and search query
-  const filteredTasks = tasks.filter((task) => {
-    // 1. Segment check
-    const matchesSegment =
-      segmentIndex === 0 ? !task.isCreatedByMe : task.isCreatedByMe;
-    if (!matchesSegment) return false;
-
-    // 2. Filter chip check
-    if (selectedFilter === 'Upcoming' && task.status !== 'Upcoming') return false;
-    if (
-      selectedFilter === 'Pending' &&
-      task.status !== 'Pending' &&
-      task.status !== 'Done, pending confirmation'
-    )
-      return false;
-    if (selectedFilter === 'Completed' && task.status !== 'Completed') return false;
-
-    // 3. Search query check
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const matchTitle = task.title.toLowerCase().includes(q);
-      const matchNote = task.note?.toLowerCase().includes(q) ?? false;
-      const matchPerson =
-        task.assignerName.toLowerCase().includes(q) ||
-        task.assigneeName.toLowerCase().includes(q);
-      if (!matchTitle && !matchNote && !matchPerson) return false;
-    }
-
-    return true;
-  });
-
-  const renderEmptyState = () => (
-    <View style={styles.emptyContainer}>
-      <View style={[styles.emptyIconWrapper, { backgroundColor: colors.bgSubtle }]}>
-        <Ionicons name="checkbox-outline" size={32} color={colors.primary} />
+  const listHeader = (
+    <View>
+      <View style={styles.titleRow}>
+        <Text accessibilityRole="header" style={[styles.heading, { color: colors.textPrimary }]}>Your reminders</Text>
+        <View style={styles.titleActions}>
+          <TouchableOpacity style={styles.iconButton} onPress={() => setShowPeople(true)}
+            accessibilityRole="button" accessibilityLabel="Search reminders" accessibilityState={{ expanded: showPeople }}>
+            <Ionicons name="search-outline" size={23} color={colors.textSecondary} />
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => setShowPeople(true)} style={[styles.filterButton, { borderColor: colors.borderDefault, backgroundColor: colors.bgSurface }]}
+            accessibilityRole="button" accessibilityLabel="Open reminder filters" accessibilityState={{ expanded: showPeople }}>
+            <Ionicons name="options-outline" size={20} color={colors.textSecondary} />
+            {(selectedFilter !== 'All' || selectedPersonKey !== null) && <View style={[styles.filterDot, { backgroundColor: colors.primary }]} />}
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => navigateTo('Profile')} style={styles.profileButton} accessibilityRole="button" accessibilityLabel="Open profile and settings">
+            <Avatar initials={getInitials(currentUser?.name || profileName || 'Me')} source={profilePhoto ? { uri: profilePhoto } : currentUser?.avatarUrl ? { uri: currentUser.avatarUrl } : undefined} size={32} />
+          </TouchableOpacity>
+        </View>
       </View>
-      <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
-        {searchQuery ? 'No matching reminders' : 'No reminders'}
-      </Text>
-      <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
-        {searchQuery
-          ? `We couldn't find anything for "${searchQuery}".`
-          : segmentIndex === 0
-          ? 'You have no assigned reminders in this view.'
-          : 'Tap the + button below to send your first reminder.'}
-      </Text>
+      <View style={[styles.segments, { backgroundColor: colors.bgSearch }]}>
+        {['For me', 'From me'].map((label, index) => (
+          <TouchableOpacity key={label} onPress={() => setSegmentIndex(index)} activeOpacity={0.8}
+            accessibilityRole="tab" accessibilityState={{ selected: segmentIndex === index }}
+            style={[styles.segment, segmentIndex === index && { backgroundColor: colors.bgSurface }]}>
+            <Text style={[styles.segmentText, { color: segmentIndex === index ? colors.primary : colors.textSecondary }]}>{label}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
+        {REMINDER_FILTERS.map((filter) => <FilterChip key={filter} label={filter} selected={selectedFilter === filter} onPress={() => setSelectedFilter(filter)} />)}
+      </ScrollView>
+      {pendingRequests.length > 0 && <TouchableOpacity style={[styles.notice, { borderColor: colors.borderDefault, backgroundColor: colors.bgSurface }]}
+        onPress={() => navigateTo('Requests')} accessibilityRole="button" accessibilityLabel={`Review ${pendingRequests.length} reminder requests`}>
+        <Ionicons name="person-add-outline" size={19} color={colors.primary} />
+        <Text style={[styles.noticeText, { color: colors.textPrimary }]}>{pendingRequests.length === 1 ? '1 person wants' : `${pendingRequests.length} people want`} to send reminders</Text>
+        <Ionicons name="chevron-forward" size={17} color={colors.textSecondary} />
+      </TouchableOpacity>}
+      {syncError && <TouchableOpacity style={[styles.notice, { borderColor: colors.borderDefault }]}
+        onPress={() => syncData(true)} accessibilityRole="button" accessibilityLabel="Retry refresh">
+        <Ionicons name="cloud-offline-outline" size={18} color={colors.textSecondary} />
+        <Text style={[styles.noticeText, { color: colors.textSecondary }]}>{syncError}</Text>
+      </TouchableOpacity>}
+      {!notificationsEnabled && <TouchableOpacity style={[styles.notice, { borderColor: colors.borderDefault }]}
+        onPress={toggleNotifications} accessibilityRole="button" accessibilityLabel="Turn on reminder notifications">
+        <Ionicons name="notifications-off-outline" size={18} color={colors.textSecondary} />
+        <Text style={[styles.noticeText, { color: colors.textSecondary }]}>Notifications are off. Turn them on</Text>
+        <Ionicons name="chevron-forward" size={17} color={colors.textSecondary} />
+      </TouchableOpacity>}
+      {selectedFilter !== 'All' && <View style={styles.listTopSpace} />}
     </View>
   );
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.bgScreen }]}>
-      {/* 1. Header: "Reminded" in theme color with Profile Avatar "SA" */}
-      <View style={[styles.headerContainer, { backgroundColor: colors.bgScreen }]}>
-        <Text style={[styles.appTitle, { color: colors.primary }]}>Reminded</Text>
-
-        {/* Profile Avatar "SA" (no dot, opens Profile) */}
-        <TouchableOpacity
-          onPress={() => navigateTo('Profile')}
-          style={styles.avatarButton}
-          activeOpacity={0.8}
-          accessibilityRole="button"
-          accessibilityLabel="Open profile and settings"
-        >
-          <Avatar
-            initials={initials}
-            source={profilePhoto ? { uri: profilePhoto } : undefined}
-            size={36}
-          />
-        </TouchableOpacity>
-      </View>
-
-      {/* 2. Filter Pills (All, Upcoming, Pending, Completed) */}
-      <View style={styles.filterPillsSection}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterChipScroll}
-        >
-          {filterOptions.map((filter) => (
-            <FilterChip
-              key={filter}
-              label={filter}
-              selected={selectedFilter === filter}
-              onPress={() => setSelectedFilter(filter)}
-            />
-          ))}
-        </ScrollView>
-      </View>
-
-      {/* 3. Simple Search Bar */}
-      <View style={styles.searchBarWrapper}>
-        <View style={[styles.searchBar, { backgroundColor: colors.bgSearch, borderColor: colors.borderDefault }]}>
-          <Ionicons name="search-outline" size={18} color={colors.textSecondary} style={styles.searchIcon} />
-          <TextInput
-            style={[styles.searchInput, { color: colors.textPrimary }]}
-            placeholder="Search reminders..."
-            placeholderTextColor={colors.textSecondary}
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            clearButtonMode="never"
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-          {searchQuery ? (
-            <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-              <Ionicons name="close-circle" size={18} color={colors.textSecondary} />
-            </TouchableOpacity>
+      <View style={styles.listArea}>
+        <SectionList refreshing={isSyncing} onRefresh={() => syncData(true)} sections={sections} keyExtractor={(task) => task.id} ListHeaderComponent={listHeader}
+          stickySectionHeadersEnabled={false} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+          contentContainerStyle={styles.listContent}
+          renderSectionHeader={({ section }) => selectedFilter === 'All' ? (
+            <View style={styles.sectionHeader}>
+              <Text accessibilityRole="header" style={[styles.sectionTitle, { color: section.title === 'Overdue' ? colors.textError : colors.textPrimary }]}>{section.title}</Text>
+            </View>
           ) : null}
-        </View>
-      </View>
-
-      {/* Gentle notification prompt in center below search (hidden when notifications are enabled) */}
-      {!notificationsEnabled ? (
-        <TouchableOpacity
-          style={[
-            styles.notificationNoticeContainer,
-            { backgroundColor: colors.bgCardSubtle, borderColor: colors.borderDefault },
-          ]}
-          activeOpacity={0.75}
-          onPress={toggleNotifications}
-          accessibilityRole="button"
-          accessibilityLabel="Enable notifications for better remindings"
-        >
-          <Ionicons name="notifications-off-outline" size={14} color={colors.textMuted} style={{ marginRight: 6 }} />
-          <Text style={[styles.notificationNoticeText, { color: colors.textSecondary }]}>
-            Enable notifications for better remindings
-          </Text>
+          renderItem={({ item }) => <TaskRowCard task={item} now={now} onPress={() => selectTask(item.id)}
+            replyCount={(chatMessages[item.id] || []).filter((message) => message.type !== 'system').length}
+            onMarkDone={() => updateTaskStatus(item.id, 'Done, pending confirmation')} />}
+          ListEmptyComponent={<View style={styles.empty}>
+            <View style={[styles.emptyIcon, { backgroundColor: colors.primaryLight }]}><Ionicons name={hasFilters ? 'search-outline' : 'checkbox-outline'} size={29} color={colors.primary} /></View>
+            <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>{hasFilters ? 'No matching reminders' : 'A little breathing room'}</Text>
+            <Text style={[styles.emptyText, { color: colors.textSecondary }]}>{hasFilters ? 'Try another date or person, or clear your filters.' : segmentIndex === 0 ? 'Reminders people send you will appear here.' : 'Send your first reminder to keep things moving.'}</Text>
+            <TouchableOpacity onPress={hasFilters ? clearFilters : () => navigateTo('CreateTask')} style={styles.emptyAction} accessibilityRole="button">
+              <Text style={[styles.emptyActionText, { color: colors.primary }]}>{hasFilters ? 'Clear filters' : 'Create a reminder'}</Text>
+            </TouchableOpacity>
+          </View>} />
+        <TouchableOpacity onPress={() => navigateTo('CreateTask')} activeOpacity={0.85}
+          accessibilityRole="button" accessibilityLabel="Create a new reminder" style={[styles.fab, { backgroundColor: colors.primary }]}>
+          <Ionicons name="add" size={24} color={colors.primaryTextOnDark} />
         </TouchableOpacity>
-      ) : null}
-
-      {/* 4. Task Cards List */}
-      <FlatList
-        data={filteredTasks}
-        keyExtractor={(item) => item.id}
-        ListEmptyComponent={renderEmptyState}
-        renderItem={({ item }: { item: TaskItem }) => (
-          <TaskRowCard task={item} onPress={() => selectTask(item.id)} />
-        )}
-        contentContainerStyle={styles.listContent}
-        showsVerticalScrollIndicator={false}
-      />
-
-      {/* 5. Floating Action Button (FAB) comfortably above bottom tab bar */}
-      <TouchableOpacity
-        style={[styles.fab, { backgroundColor: colors.primary }]}
-        activeOpacity={0.85}
-        onPress={() => navigateTo('CreateTask')}
-        accessibilityLabel="Create reminder"
-      >
-        <Ionicons name="add" size={28} color="#FFFFFF" />
-      </TouchableOpacity>
-
-      {/* 6. Fixed Bottom Tab Bar */}
+      </View>
       <BottomTabBar />
+      <PersonFilterSheet visible={showPeople} people={people} selectedKey={selectedPersonKey}
+        searchQuery={searchQuery} onSearchChange={setSearchQuery} onSelect={setSelectedPersonKey} onClose={() => setShowPeople(false)} />
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0,
-  },
-  headerContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: 8,
-  },
-  appTitle: {
-    fontFamily: 'Roboto_500Medium',
-    fontSize: 22,
-    fontWeight: '700',
-    letterSpacing: -0.3,
-  },
-  avatarButton: {
-    padding: 2,
-  },
-  avatarWrapper: {
-    position: 'relative',
-  },
-  blinkingDot: {
-    position: 'absolute',
-    top: -1,
-    right: -1,
-    width: 11,
-    height: 11,
-    borderRadius: 5.5,
-    backgroundColor: '#EF4444',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-    zIndex: 10,
-  },
-  filterPillsSection: {
-    paddingVertical: 4,
-  },
-  filterChipScroll: {
-    paddingHorizontal: 16,
-    paddingVertical: 4,
-    alignItems: 'center',
-  },
-  searchBarWrapper: {
-    paddingHorizontal: 16,
-    paddingVertical: 6,
-  },
-  searchBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    height: 42,
-    borderRadius: 21,
-    paddingHorizontal: 14,
-    borderWidth: 1,
-  },
-  searchIcon: {
-    marginRight: 10,
-  },
-  searchInput: {
-    flex: 1,
-    fontSize: 14,
-    fontFamily: 'Roboto_400Regular',
-    paddingVertical: 0,
-  },
-  notificationNoticeContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginHorizontal: 16,
-    marginTop: 2,
-    marginBottom: 8,
-    paddingVertical: 7,
-    paddingHorizontal: 14,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  notificationNoticeText: {
-    fontSize: 12,
-    fontFamily: 'Roboto_400Regular',
-    textAlign: 'center',
-  },
-  listContent: {
-    paddingHorizontal: 16,
-    paddingTop: 4,
-    paddingBottom: 110,
-  },
-  emptyContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 80,
-    paddingHorizontal: 32,
-  },
-  emptyIconWrapper: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 14,
-  },
-  emptyTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    marginBottom: 6,
-  },
-  emptyText: {
-    fontSize: 13,
-    textAlign: 'center',
-    lineHeight: 18,
-  },
-  fab: {
-    position: 'absolute',
-    bottom: Platform.OS === 'ios' ? 108 : 80,
-    right: 18,
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 6,
-    elevation: 6,
-    zIndex: 99,
-  },
+  container: { flex: 1, paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, marginBottom: 12, gap: 8 },
+  heading: { fontSize: 22, lineHeight: 28, letterSpacing: -0.4, fontFamily: 'Roboto_500Medium', flex: 1 },
+  titleActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  iconButton: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  filterButton: { width: 40, height: 40, borderWidth: 1, borderRadius: 12, alignItems: 'center', justifyContent: 'center', position: 'relative' },
+  filterDot: { position: 'absolute', top: 7, right: 7, width: 6, height: 6, borderRadius: 3 },
+  profileButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  segments: { flexDirection: 'row', padding: 4, borderRadius: 14 },
+  segment: { flex: 1, minHeight: 44, borderRadius: 11, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8, paddingVertical: 10 },
+  segmentText: { fontSize: 14, lineHeight: 20, fontFamily: 'Roboto_500Medium' },
+  filters: { paddingVertical: 10 },
+  notice: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 12, minHeight: 46, borderWidth: 1, borderRadius: 12, marginBottom: 10 },
+  noticeText: { fontSize: 13, lineHeight: 19, flex: 1 },
+  listArea: { flex: 1 },
+  listContent: { paddingHorizontal: 20, paddingBottom: 100, flexGrow: 1 },
+  listTopSpace: { height: 8 },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 12, paddingBottom: 8, gap: 12 },
+  sectionTitle: { fontSize: 16, lineHeight: 22, fontFamily: 'Roboto_500Medium', flex: 1, letterSpacing: -0.1 },
+  fab: { position: 'absolute', bottom: 18, right: 20, width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center', elevation: 4, shadowColor: '#274A73', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.18, shadowRadius: 8 },
+  empty: { alignItems: 'center', paddingVertical: 40, paddingHorizontal: 20 },
+  emptyIcon: { width: 60, height: 60, borderRadius: 30, alignItems: 'center', justifyContent: 'center', marginBottom: 16 },
+  emptyTitle: { fontSize: 18, lineHeight: 24, fontFamily: 'Roboto_700Bold', textAlign: 'center' },
+  emptyText: { fontSize: 14, lineHeight: 21, marginTop: 8, textAlign: 'center' },
+  emptyAction: { minHeight: 44, padding: 12, marginTop: 8, justifyContent: 'center' },
+  emptyActionText: { fontSize: 14, fontFamily: 'Roboto_500Medium' },
 });

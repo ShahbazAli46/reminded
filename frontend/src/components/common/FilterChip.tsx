@@ -24,11 +24,12 @@ export const FilterChip: React.FC<FilterChipProps> = ({
       style={[
         styles.chip,
         {
-          backgroundColor: selected ? colors.primary : colors.bgSubtle,
+          backgroundColor: selected ? colors.primary : colors.bgSurface,
           borderColor: selected ? colors.primary : colors.borderDefault,
         },
       ]}
-      accessibilityRole="button"
+      accessibilityRole="tab"
+      accessibilityState={{ selected }}
     >
       <Text
         style={[
@@ -39,7 +40,7 @@ export const FilterChip: React.FC<FilterChipProps> = ({
           },
         ]}
       >
-        {label} {count !== undefined && count > 0 ? `(${count})` : ''}
+        {label}{count !== undefined && count > 0 ? ` (${count})` : ''}
       </Text>
     </TouchableOpacity>
   );
@@ -47,17 +48,17 @@ export const FilterChip: React.FC<FilterChipProps> = ({
 
 const styles = StyleSheet.create({
   chip: {
-    paddingHorizontal: 16,
-    paddingVertical: 7,
-    borderRadius: 18,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    borderRadius: 12,
     marginRight: 8,
-    minHeight: 34,
+    minHeight: 44,
     justifyContent: 'center',
     alignItems: 'center',
     borderWidth: 1,
   },
   chipText: {
-    fontSize: 13,
+    fontSize: 12,
     letterSpacing: -0.1,
   },
 });

@@ -45,7 +45,10 @@ class ApiClient {
         }
         return config;
       },
-      (error) => Promise.reject(error)
+      (error) => Promise.reject(error),
+      // Bind credentials when the request is created, before an account switch
+      // can change the singleton's token while Axios processes its interceptors.
+      { synchronous: true }
     );
 
     // Response Interceptor (Gateway In)
@@ -84,6 +87,14 @@ class ApiClient {
 
   setToken(token: string | null) {
     this.token = token;
+  }
+
+  getToken(): string | null {
+    return this.token;
+  }
+
+  getBaseUrl(): string {
+    return this.client.defaults.baseURL || DEFAULT_API_URL;
   }
 
   setBaseUrl(url: string) {
@@ -161,18 +172,11 @@ class ApiClient {
     return response.data;
   }
 
-  // Tasks: Create Task (Supports direct fields & Zero-Knowledge E2EE)
+  // Tasks: Create Task (encrypted content and per-user key envelopes)
   async createTask(data: {
     id?: string;
-    title?: string;
-    note?: string;
-    details?: string;
     assigneePhone?: string;
     assigneeName?: string;
-    attachmentUrl?: string | null;
-    attachmentName?: string | null;
-    audioNoteUrl?: string | null;
-    audioNoteDuration?: string | null;
     encryptedTaskKeyForCreator?: string;
     encryptedTaskKeyForAssignee?: string | null;
     encryptedPayload?: string;
@@ -181,27 +185,10 @@ class ApiClient {
     dueAt?: string;
     dueDateText?: string;
     remindBefore?: string[];
+    repeatPattern?: 'none' | 'daily' | 'weekly' | 'monthly';
+    mediaObjectIds?: string[];
   }) {
     const response = await this.client.post('/v1/tasks', data);
-    return response.data;
-  }
-
-  // Alias: Save Reminder API
-  async saveReminder(data: {
-    id?: string;
-    title: string;
-    note?: string;
-    details?: string;
-    assigneePhone?: string;
-    assigneeName?: string;
-    attachmentUrl?: string | null;
-    attachmentName?: string | null;
-    audioNoteUrl?: string | null;
-    audioNoteDuration?: string | null;
-    priority?: 'low' | 'medium' | 'high' | 'urgent';
-    dueAt?: string;
-  }) {
-    const response = await this.client.post('/v1/reminders', data);
     return response.data;
   }
 
@@ -251,6 +238,13 @@ class ApiClient {
     return response.data;
   }
 
+  async deleteTask(taskId: string, mediaObjectIds: string[] = []) {
+    const response = await this.client.delete(`/v1/tasks/${encodeURIComponent(taskId)}`, {
+      data: { mediaObjectIds },
+    });
+    return response.data;
+  }
+
   // Tasks: Mark Read / Opened (3 ticks / opened)
   async markTaskRead(taskId: string) {
     const response = await this.client.patch(`/v1/tasks/${taskId}/read`);
@@ -297,26 +291,39 @@ class ApiClient {
   }
 
   // Sync: Delta Synchronization
-  async getDeltaSync(since?: string) {
-    const response = await this.client.get('/v1/sync', { params: { since } });
+  async getDeltaSync(cursor: string = '0', limit = 100) {
+    const response = await this.client.get('/v1/sync', { params: { cursor, limit } });
     return response.data;
   }
 
-  // Media: Upload File (e.g. voice notes)
-  async uploadMedia(uri: string, mimeType: string = 'audio/m4a') {
-    const formData = new FormData();
-    // React Native's FormData expects this format for files
-    formData.append('file', {
-      uri: Platform.OS === 'ios' ? uri.replace('file://', '') : uri,
-      name: `audio_${Date.now()}.m4a`,
-      type: mimeType,
-    } as any);
-
-    const response = await this.client.post('/v1/media/upload', formData, {
-      headers: {
-        'Content-Type': 'multipart/form-data',
-      },
+  // Media: create a private R2 upload URL for already-encrypted bytes.
+  async createMediaUploadUrl(taskId: string | undefined, size: number, contentType = 'application/octet-stream') {
+    const response = await this.client.post('/v1/media/upload-url', {
+      ...(taskId ? { taskId } : {}),
+      size,
+      contentType,
     });
+    return response.data;
+  }
+
+  async uploadEncryptedMedia(uploadUrl: string, bytes: Uint8Array, contentType = 'application/octet-stream') {
+    const response = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': contentType },
+      body: bytes as any,
+    });
+    if (!response.ok) throw new Error(`Encrypted media upload failed (${response.status})`);
+  }
+
+  async createMediaDownloadUrl(taskId: string, objectId: string) {
+    const response = await this.client.get(`/v1/media/${encodeURIComponent(objectId)}/download-url`, {
+      params: { taskId },
+    });
+    return response.data;
+  }
+
+  async deleteMedia(taskId: string, objectId: string) {
+    const response = await this.client.delete(`/v1/media/${encodeURIComponent(objectId)}`, { params: { taskId } });
     return response.data;
   }
 }

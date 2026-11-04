@@ -3,6 +3,7 @@ import React from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { StyleSheet, View, useColorScheme, AppState, AppStateStatus } from 'react-native';
 import * as Notifications from 'expo-notifications';
+import NetInfo from '@react-native-community/netinfo';
 import {
   useFonts,
   PlusJakartaSans_400Regular,
@@ -17,7 +18,9 @@ import {
 } from '@expo-google-fonts/roboto';
 import { AppNavigator } from './src/navigation/AppNavigator';
 import { useAppStore } from './src/store/useAppStore';
+import { LocalDatabase } from './src/services/localDatabase';
 import { NotificationService } from './src/services/notificationService';
+import { processBackgroundPush, registerBackgroundNotifications } from './src/services/backgroundNotifications';
 import { IncomingTaskToast } from './src/components/common/IncomingTaskToast';
 
 export default function App() {
@@ -25,106 +28,77 @@ export default function App() {
   const isDark = colorScheme === 'dark';
 
   React.useEffect(() => {
-    // 1. Initialize session, local database, and register FCM token
-    useAppStore.getState().initSession().then(() => {
-      // Check cold-start notification response (if app was launched by tapping a notification from killed state)
-      Notifications.getLastNotificationResponseAsync().then((response) => {
-        if (response) {
-          const content = response.notification.request.content;
-          const data = content.data as Record<string, any> | undefined;
-          console.log('🚀 [App] Cold start launched via notification:', content.title, data);
+    let disposed = false;
+    const ready = useAppStore.getState().initSession();
+    registerBackgroundNotifications().catch((error) => console.warn('[BackgroundPush] Registration failed:', error));
+    const hasSession = () => Boolean(useAppStore.getState().authToken);
+    const handledResponses = new Set<string>();
+    const handleResponse = async (response: Notifications.NotificationResponse) => {
+      await ready;
+      if (disposed || !hasSession()) return;
+      const initialStore = useAppStore.getState();
+      const token = initialStore.authToken;
+      const userId = initialStore.currentUser?.id;
+      const request = response.notification.request;
+      const responseId = `${request.identifier}:${response.actionIdentifier}`;
+      if (handledResponses.has(responseId) || !userId) return;
+      handledResponses.add(responseId);
+      const responseKey = `user:${userId}:last_notification_response_v1`;
+      if (await LocalDatabase.getItem(responseKey) === responseId) return;
+      if (disposed || useAppStore.getState().authToken !== token) return;
+      const data = request.content.data as Record<string, any>;
+      const isLocal = data?.type === 'reminder_alarm' || data?.localDisplay === true;
+      // A remote tap can recover a missed push; local alerts open saved data only.
+      if (!isLocal) await useAppStore.getState().syncData(true);
+      if (disposed || useAppStore.getState().authToken !== token) return;
+      await LocalDatabase.setItem(responseKey, responseId);
+      if (disposed || useAppStore.getState().authToken !== token) return;
+      const store = useAppStore.getState();
+      if (data?.taskId && store.tasks.some((task) => task.id === data.taskId)) store.selectTask(data.taskId);
+      else if (['new_request', 'contact_request', 'requests'].includes(data?.type)) store.navigateTo('Requests');
+      else store.navigateTo('TaskList');
+    };
+    ready.then(async () => {
+      const response = await Notifications.getLastNotificationResponseAsync();
+      if (response && !disposed) await handleResponse(response);
+    }).catch(console.warn);
 
-          if (data?.type === 'new_task') {
-            NotificationService.handleIncomingTaskNotification(data, content.title, content.body).then((task) => {
-              if (task) {
-                useAppStore.getState().receiveAssignedTask(task);
-                useAppStore.getState().selectTask(task.id);
-              }
-            });
-          } else if (data?.type === 'task_tick_update' && data?.taskId && data?.readState) {
-            useAppStore.getState().updateTaskDeliveryStatus(data.taskId, data.readState);
-          } else if (data?.taskId) {
-            useAppStore.getState().selectTask(data.taskId);
-          }
-        }
-      }).catch(() => {});
-    });
-
-    // 2. Setup AppState change listener for foreground resume
     const appStateSubscription = AppState.addEventListener('change', (nextAppState: AppStateStatus) => {
       if (nextAppState === 'active') {
-        const store = useAppStore.getState();
-        NotificationService.flushPendingAcks().catch(() => {});
-        NotificationService.reconcileDueAlarms(store.tasks).catch(() => {});
+        ready.then(() => {
+          if (disposed || !hasSession()) return;
+          const store = useAppStore.getState();
+          store.uploadPendingChanges().catch(() => {});
+          NotificationService.reconcileDueAlarms(store.tasks).catch(() => {});
+        });
       }
     });
-
-    // 3. Setup Notification Receiving Service listeners
+    const unsubscribeNetwork = NetInfo.addEventListener((network) => {
+      if (network.isConnected === null) return;
+      ready.then(() => {
+        if (!disposed) useAppStore.getState().setOffline(network.isConnected === false || network.isInternetReachable === false);
+      });
+    });
     const unsubscribeNotifications = NotificationService.setupNotificationListeners({
       onReceived: async (notification) => {
+        await ready;
+        if (disposed || !hasSession()) return;
         const content = notification.request.content;
         const data = content.data as Record<string, any> | undefined;
-        console.log('🔔 [App] Notification received in foreground:', content.title, data);
-
-        // A. New task assignment push
-        if (data?.type === 'new_task') {
-          const taskItem = await NotificationService.handleIncomingTaskNotification(
-            data,
-            content.title,
-            content.body
-          );
-          if (taskItem) {
-            useAppStore.getState().receiveAssignedTask(taskItem);
-          }
+        // Local alarms need no server fetch. Every remote notification is also a sync hint.
+        if (data?.type === 'reminder_alarm' || data?.localDisplay === true) return;
+        if (data?.backgroundSync === '1') {
+          await processBackgroundPush(data).catch((error) => console.warn('[BackgroundPush] Sync deferred:', error));
+          return;
         }
-        // B. 3-Tier Tick update push (delivered / notified / opened)
-        else if (data?.type === 'task_tick_update' && data?.taskId && data?.readState) {
-          useAppStore.getState().updateTaskDeliveryStatus(data.taskId, data.readState);
-        }
-        // C. Task status or due date update push
-        else if (data?.type === 'task_update' && data?.taskId) {
-          const store = useAppStore.getState();
-          if (data.status) {
-            store.updateTaskStatus(data.taskId, data.status as any);
-          }
-        }
-        // D. First-contact request push
-        else if (data?.type === 'new_request' || data?.type === 'contact_request') {
-          useAppStore.getState().openIncomingModal();
-        }
+        await useAppStore.getState().syncData(true);
       },
-      onResponse: async (response) => {
-        const content = response.notification.request.content;
-        const data = content.data as Record<string, any> | undefined;
-        console.log('📲 [App] User tapped notification alert:', content.title, data);
-
-        if (data?.type === 'new_task') {
-          const taskItem = await NotificationService.handleIncomingTaskNotification(
-            data,
-            content.title,
-            content.body
-          );
-          if (taskItem) {
-            useAppStore.getState().receiveAssignedTask(taskItem);
-            useAppStore.getState().selectTask(taskItem.id);
-          } else if (data?.taskId) {
-            useAppStore.getState().selectTask(data.taskId);
-          }
-        } else if (data?.type === 'task_tick_update' && data?.taskId && data?.readState) {
-          useAppStore.getState().updateTaskDeliveryStatus(data.taskId, data.readState);
-          useAppStore.getState().selectTask(data.taskId);
-        } else if (data?.taskId) {
-          useAppStore.getState().selectTask(data.taskId);
-        } else if (data?.type === 'new_request' || data?.type === 'requests') {
-          useAppStore.getState().navigateTo('Requests');
-        } else {
-          useAppStore.getState().navigateTo('TaskList');
-        }
-      },
+      onResponse: (response) => { handleResponse(response).catch(console.warn); },
     });
-
     return () => {
+      disposed = true;
       appStateSubscription.remove();
+      unsubscribeNetwork();
       unsubscribeNotifications();
     };
   }, []);

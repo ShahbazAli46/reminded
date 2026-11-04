@@ -5,25 +5,20 @@ import { CommentService } from '../services/comment.service.js';
 
 const createTaskSchema = z.object({
   id: z.string().optional(),
-  title: z.string().optional(),
-  details: z.string().optional(),
-  note: z.string().optional(),
   assigneePhone: z.string().min(5).max(30).optional(),
   assigneeName: z.string().optional(),
-  attachmentUrl: z.string().nullable().optional(),
-  attachmentName: z.string().nullable().optional(),
-  audioNoteUrl: z.string().nullable().optional(),
-  audioNoteDuration: z.string().nullable().optional(),
-  encryptedTaskKeyForCreator: z.string().nullable().optional(),
+  encryptedTaskKeyForCreator: z.string().min(1),
   encryptedTaskKeyForAssignee: z.string().nullable().optional(),
-  encryptedPayload: z.string().nullable().optional(),
-  payloadIv: z.string().nullable().optional(),
+  encryptedPayload: z.string().min(1),
+  payloadIv: z.string().regex(/^[a-fA-F0-9]{24}$/),
   priority: z
     .enum(['low', 'medium', 'high', 'urgent', 'Low', 'Medium', 'High', 'Urgent'])
     .optional(),
   dueAt: z.string().optional(),
   dueDateText: z.string().optional(),
   remindBefore: z.array(z.string()).optional(),
+  repeatPattern: z.enum(['none', 'daily', 'weekly', 'monthly']).optional(),
+  mediaObjectIds: z.array(z.string().uuid()).max(10).optional(),
 });
 
 const updateStatusSchema = z.object({
@@ -47,12 +42,20 @@ const postCommentSchema = z.object({
   encryptedContent: z.string().min(1),
   contentIv: z.string().min(8),
   voiceDurationSeconds: z.number().nullable().optional(),
+}).superRefine((value, context) => {
+  if ((value.messageType || 'text') === 'text' && !/^[a-fA-F0-9]{24}$/.test(value.contentIv)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['contentIv'], message: 'Text messages require a 12-byte AES-GCM IV' });
+  }
+});
+
+const deleteTaskSchema = z.object({
+  mediaObjectIds: z.array(z.string().uuid()).max(10).default([]),
 });
 
 export class TaskController {
   /**
    * POST /api/v1/tasks & POST /api/v1/reminders
-   * Save a reminder / task with full support for plaintext & E2EE fields
+   * Save a reminder / task with encrypted task data and per-user key envelopes
    */
   static async createTask(request: FastifyRequest, reply: FastifyReply): Promise<void> {
     try {
@@ -60,8 +63,6 @@ export class TaskController {
       const userPhone = request.user!.phoneNumber || '+923001234567';
       const parsed = createTaskSchema.parse(request.body);
 
-      const title = parsed.title || 'Reminder';
-      const note = parsed.note || parsed.details || '';
       const priorityNormalized = (parsed.priority
         ? parsed.priority.toLowerCase()
         : 'medium') as 'low' | 'medium' | 'high' | 'urgent';
@@ -78,38 +79,26 @@ export class TaskController {
         dueAtDate = new Date(Date.now() + 24 * 60 * 60 * 1000);
       }
 
-      // If encryptedPayload was not provided, auto-pack payload for backward compatibility
-      const encryptedPayload =
-        parsed.encryptedPayload ||
-        JSON.stringify({
-          title,
-          details: note,
-          attachmentName: parsed.attachmentName || null,
-          audioDuration: parsed.audioNoteDuration || null,
-        });
-
-      const payloadIv = parsed.payloadIv || 'plain_iv_00000000';
-      const encryptedTaskKeyForCreator =
-        parsed.encryptedTaskKeyForCreator || 'plain_task_key_hex';
-
       const result = await TaskService.createTask({
         id: parsed.id,
         creatorId: userId,
         assigneePhone,
         assigneeName: parsed.assigneeName || null,
-        title,
-        note,
-        attachmentUrl: parsed.attachmentUrl || parsed.attachmentName || null,
-        audioNoteUrl: parsed.audioNoteUrl || null,
-        audioNoteDuration: parsed.audioNoteDuration || null,
-        encryptedTaskKeyForCreator,
+        title: null,
+        note: null,
+        attachmentUrl: null,
+        audioNoteUrl: null,
+        audioNoteDuration: null,
+        encryptedTaskKeyForCreator: parsed.encryptedTaskKeyForCreator,
         encryptedTaskKeyForAssignee: parsed.encryptedTaskKeyForAssignee || null,
-        encryptedPayload,
-        payloadIv,
+        encryptedPayload: parsed.encryptedPayload,
+        payloadIv: parsed.payloadIv,
         priority: priorityNormalized,
         dueAt: dueAtDate,
         dueDateText: parsed.dueDateText || null,
         remindBefore: parsed.remindBefore || null,
+        repeatPattern: parsed.repeatPattern || 'none',
+        mediaObjectIds: parsed.mediaObjectIds || [],
       });
 
       reply.code(201).send({
@@ -122,7 +111,7 @@ export class TaskController {
         reply.code(400).send({ success: false, error: 'Validation failed', details: err.errors });
         return;
       }
-      reply.code(400).send({ success: false, error: err.message || 'Failed to save reminder' });
+      reply.code(err.statusCode || 400).send({ success: false, error: err.message || 'Failed to save reminder' });
     }
   }
 
@@ -207,6 +196,22 @@ export class TaskController {
         return;
       }
       reply.code(400).send({ success: false, error: err.message || 'Failed to update status' });
+    }
+  }
+
+  /** DELETE /api/v1/tasks/:id */
+  static async deleteTask(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+    try {
+      const { id: taskId } = request.params as { id: string };
+      const { mediaObjectIds } = deleteTaskSchema.parse(request.body || {});
+      await TaskService.deleteTask(taskId, request.user!.userId, mediaObjectIds);
+      reply.code(204).send();
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        reply.code(400).send({ success: false, error: 'Invalid deletion payload', details: err.errors });
+        return;
+      }
+      reply.code(err.statusCode || 400).send({ success: false, error: err.message || 'Failed to delete task' });
     }
   }
 

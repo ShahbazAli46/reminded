@@ -149,9 +149,12 @@ CREATE TABLE IF NOT EXISTS `tasks` (
   `priority` ENUM('low', 'medium', 'high', 'urgent') NOT NULL DEFAULT 'medium',
   `status` ENUM('upcoming', 'pending', 'done_pending_confirmation', 'completed', 'cancelled') NOT NULL DEFAULT 'upcoming',
   `due_at` DATETIME NOT NULL,
+  `remind_before` JSON DEFAULT NULL,
+  `repeat_pattern` ENUM('none', 'daily', 'weekly', 'monthly') NOT NULL DEFAULT 'none',
   `read_state` ENUM('sent', 'delivered', 'notified', 'opened') NOT NULL DEFAULT 'sent',
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `completed_at` DATETIME DEFAULT NULL,
   INDEX `idx_tasks_creator_feed` (`creator_id`, `due_at`, `status`),
   INDEX `idx_tasks_assignee_feed` (`assignee_id`, `due_at`, `status`),
   INDEX `idx_tasks_phone_feed` (`assignee_phone`, `due_at`, `status`),
@@ -183,6 +186,17 @@ CREATE TABLE IF NOT EXISTS `task_comments` (
   FOREIGN KEY (`sender_id`) REFERENCES `users`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Opaque R2 object references. This table contains no media content or filenames.
+CREATE TABLE IF NOT EXISTS `task_media` (
+  `task_id` VARCHAR(64) NOT NULL,
+  `object_id` CHAR(36) NOT NULL,
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`task_id`, `object_id`),
+  UNIQUE KEY `uniq_task_media_object` (`object_id`),
+  INDEX `idx_task_media_task` (`task_id`),
+  FOREIGN KEY (`task_id`) REFERENCES `tasks`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
+
 -- Contacts & Consent Relations (First-Contact Gate, Blocks, Mutes)
 CREATE TABLE IF NOT EXISTS `contacts_relations` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
@@ -207,3 +221,29 @@ DO
   DELETE FROM `otps` WHERE `expires_at` < NOW();
 
 
+
+-- Cursor sync: durable per-user sequence allocated under a state row lock, not AUTO_INCREMENT.
+-- CREATE IF NOT EXISTS also migrates existing installations during db:init.
+CREATE TABLE IF NOT EXISTS user_sync_state (
+  user_id INT NOT NULL,
+  latest_sequence BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  initialized BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (user_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS user_sync_changes (
+  user_id INT NOT NULL,
+  sequence BIGINT UNSIGNED NOT NULL,
+  entity ENUM('task', 'comment', 'contact') NOT NULL,
+  operation ENUM('upsert', 'delete') NOT NULL,
+  entity_id VARCHAR(64) NOT NULL,
+  payload JSON NULL,
+  PRIMARY KEY (user_id, sequence)
+) ENGINE=InnoDB;
+
+-- Writers lock a phone before resolving its account and before participant state locks.
+-- Registration takes the same lock, preventing a missing first event during account creation.
+CREATE TABLE IF NOT EXISTS sync_phone_locks (
+  phone_number VARCHAR(20) CHARACTER SET ascii COLLATE ascii_general_ci NOT NULL,
+  PRIMARY KEY (phone_number)
+) ENGINE=InnoDB;

@@ -1,5 +1,39 @@
 # Visual Design System
 
+## Welcome and phone sign-in update — October 18, 2026
+
+The approved `output/previews/animated-login.html` is implemented natively in `WelcomeScreen.tsx`:
+
+- The brand header and “Continue with phone” action remain stationary. Only the central illustration and copy move between three walkthrough slides: sharing, timely reminders, and completion. Phone OTP is the primary login method; Google/Apple buttons are no longer presented.
+- Use compact 22px headings, 14px supporting text, and simple animated icons with no task cards or example task details.
+- Advance automatically after seven seconds on each slide. Support horizontal swipes and direct slide selection using three small indicators. The active indicator uses a brighter blue track and contrasting progress fill. There is no play button and no hover/focus pause.
+- Use the native animation driver. Stop timers and animation when the screen is hidden, the app is backgrounded, or the person is interacting with a swipe or sign-in dialog. Respect reduced-motion settings with static illustrations and immediate slide changes.
+- Logged-out startup and logout open Welcome. Restored signed-in sessions go directly to the task list. Existing phone login can return to Welcome.
+- Welcome opens phone entry directly. Phone entry, OTP verification, and profile setup share the compact 22px heading style, themed brand header, and rounded controls. Phone and OTP forms scroll when the keyboard is open.
+- The code field presents six responsive boxes backed by one native input for full-code paste and OTP autofill. Show the resend countdown as minutes and seconds. Existing users go home after verification; new users continue to profile setup.
+- The existing backend OTP service is reused. Live SMS delivery configuration remains a separate backend requirement.
+
+---
+
+## Home screen update — October 17, 2026
+
+The approved home-screen mockup supersedes the original task-list and navigation guidance below:
+
+- Keep the steel-blue palette, off-white background, and white cards with restrained borders. Use 20px horizontal margins, 14px task-card corners, and existing Roboto fonts.
+- Show the Reminded bell/check mark, profile avatar, and “Your reminders” heading. Search opens from the heading's search button.
+- Use “For me / From me” segments, followed by horizontally scrollable “All / Overdue / Today / Upcoming / Completed” filter tabs.
+- Show an “Everyone” person selector and result count beneath the date filters. Tapping it opens a searchable bottom sheet; selecting a person applies immediately. A separate clear button resets the person filter. Date, direction, person, and text filters work together.
+- On All, group reminders by urgency and lifecycle, with section counts. On a specific date/status tab, show one list without repeating the heading. Use UTC timestamps rendered in the viewer's local timezone; past active reminders are overdue. Preserve awaiting-confirmation, cancelled, and declined states in All.
+- Task cards lead with a 17px title and clearly visible deadline. Person details are secondary, with softly tinted initial avatars. Keep high-priority flags, actual reply counts, and attachment indicators compact. Replace the old note/message previews and delivery ticks on the home screen with this simpler layout.
+- Offer a 44px tap target to mark received active reminders done, using the existing completion-request action. Creator tasks open their details for review.
+- Keep a labeled “+ New reminder” floating button clear of the bottom navigation, with sufficient scroll padding to reach the final card.
+- Use “Reminders / Activity / Profile” bottom tabs. Activity surfaces reminder requests, pending completion confirmations, and finished reminders from existing app state. Its attention dot is static rather than blinking.
+- Match light and dark themes. Keep controls and filters scrollable on smaller screens; the person sheet accommodates the keyboard. Do not add decorative bottom waves.
+
+These changes concern presentation and local filtering. They do not implement the outstanding backend syncing, consent enforcement, or authentication work described elsewhere.
+
+---
+
 > Purpose of this document: defines the visual language — color, type, spacing, and component styling — for the React Native client. Pair with `UX_Product_Spec.md`, which defines behavior. A coding agent implementing screens should derive all visual decisions from the tokens below rather than improvising new colors or spacing values per screen.
 
 ---

@@ -8,14 +8,25 @@ let _notificationsEnabled = true;
 let _notificationListener: Notifications.Subscription | null = null;
 let _responseListener: Notifications.Subscription | null = null;
 let _cachedFcmToken: string | null = null;
+const alarmQueue = new Map<string, Promise<unknown>>();
+function serializeAlarms<T>(taskId: string, work: () => Promise<T>): Promise<T> {
+  const result = (alarmQueue.get(taskId) || Promise.resolve()).catch(() => {}).then(work);
+  alarmQueue.set(taskId, result);
+  const cleanup = () => { if (alarmQueue.get(taskId) === result) alarmQueue.delete(taskId); };
+  result.then(cleanup, cleanup);
+  return result;
+}
 
 // 1. Configure OS notification presentation handler
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: _notificationsEnabled,
-    shouldPlaySound: _notificationsEnabled,
-    shouldSetBadge: _notificationsEnabled,
-  }),
+  handleNotification: async (notification) => {
+    const hint = notification.request.content.data?.backgroundSync === '1';
+    return {
+      shouldShowAlert: _notificationsEnabled && !hint,
+      shouldPlaySound: _notificationsEnabled && !hint,
+      shouldSetBadge: _notificationsEnabled && !hint,
+    };
+  },
 });
 
 export interface NotificationHandlers {
@@ -68,6 +79,29 @@ function parseOffsetToMilliseconds(offsetStr: string): number {
   if (unit.startsWith('h')) return val * 60 * 60 * 1000;
   if (unit.startsWith('d')) return val * 24 * 60 * 60 * 1000;
   return val * 60 * 1000;
+}
+
+function getRepeatTrigger(
+  dueDate: Date,
+  repeatPattern: NonNullable<TaskItem['repeatPattern']>
+): Notifications.NotificationTriggerInput | null {
+  if (repeatPattern === 'none') return null;
+  const hour = dueDate.getHours();
+  const minute = dueDate.getMinutes();
+
+  if (repeatPattern === 'daily') {
+    return { hour, minute, repeats: true };
+  }
+  if (repeatPattern === 'weekly') {
+    // Expo uses 1–7 for Sunday–Saturday on Android calendar triggers.
+    return { weekday: dueDate.getDay() + 1, hour, minute, repeats: true };
+  }
+  return {
+    repeats: true,
+    day: dueDate.getDate(),
+    hour,
+    minute,
+  };
 }
 
 export const NotificationService = {
@@ -201,17 +235,28 @@ export const NotificationService = {
    * 3. Prevents duplicates and guards against past timestamps.
    */
   async scheduleTaskReminders(
+    task: TaskItem, customDueAt?: Date | string, customRemindBefore?: string[]
+  ): Promise<string[]> {
+    const generation = StorageService.getAccountGeneration();
+    return serializeAlarms(task.id, () => generation === StorageService.getAccountGeneration()
+      ? this.scheduleTaskRemindersNow(task, customDueAt, customRemindBefore) : Promise.resolve([]));
+  },
+
+  async scheduleTaskRemindersNow(
     task: TaskItem,
     customDueAt?: Date | string,
     customRemindBefore?: string[]
   ): Promise<string[]> {
-    if (!_notificationsEnabled || Platform.OS === 'web') {
+    if (!_notificationsEnabled || Platform.OS === 'web' || task.status !== 'Upcoming') {
       return [];
     }
 
+    const generation = StorageService.getAccountGeneration();
+    const scheduledIds: string[] = [];
     try {
       // 1. Cancel any previous alarms for this task first (preventing duplicates)
-      await this.cancelTaskReminders(task.id);
+      await this.cancelTaskRemindersNow(task.id);
+      if (generation !== StorageService.getAccountGeneration()) return [];
 
       // 2. Resolve due timestamp
       let dueTimestamp: number | null = null;
@@ -226,7 +271,6 @@ export const NotificationService = {
       }
 
       const now = Date.now();
-      const scheduledIds: string[] = [];
 
       // 3. Schedule Exact Due Alarm (if in the future)
       if (dueTimestamp > now) {
@@ -247,9 +291,31 @@ export const NotificationService = {
         }
       }
 
+      // Recurring reminders are scheduled locally on each device. The backend
+      // only carries the repeat preference once; it never sends repeat pushes.
+      const repeatTrigger = getRepeatTrigger(new Date(dueTimestamp), task.repeatPattern || 'none');
+      if (repeatTrigger) {
+        try {
+          const repeatAlarmId = await Notifications.scheduleNotificationAsync({
+            content: {
+              title: `⏰ Reminder: ${task.title}`,
+              body: `Repeats ${task.repeatPattern}. Due at ${task.dueDateText || 'scheduled time'}.`,
+              data: { taskId: task.id, type: 'reminder_alarm', repeatPattern: task.repeatPattern },
+              sound: 'default',
+              priority: Notifications.AndroidNotificationPriority.MAX,
+            },
+            trigger: repeatTrigger,
+          });
+          if (repeatAlarmId) scheduledIds.push(repeatAlarmId);
+        } catch (err) {
+          console.warn('[NotificationService] Error scheduling repeating alarm:', err);
+        }
+      }
+
       // 4. Schedule Pre-Reminder Offsets (e.g., 15 min, 5 min before)
       const offsets = customRemindBefore || task.remindBefore || ['15 min', '5 min'];
       for (const offsetStr of offsets) {
+        if (generation !== StorageService.getAccountGeneration()) return [];
         const offsetMs = parseOffsetToMilliseconds(offsetStr);
         const triggerTime = dueTimestamp - offsetMs;
 
@@ -272,6 +338,7 @@ export const NotificationService = {
       }
 
       // 5. Persist scheduled notification IDs mapped to task.id
+      if (generation !== StorageService.getAccountGeneration()) return [];
       if (scheduledIds.length > 0) {
         await StorageService.saveScheduledReminder(task.id, scheduledIds);
         console.log(`🔔 [NotificationService] Scheduled ${scheduledIds.length} alarms for task "${task.title}".`);
@@ -281,6 +348,10 @@ export const NotificationService = {
     } catch (err) {
       console.warn('[NotificationService] Error in scheduleTaskReminders:', err);
       return [];
+    } finally {
+      if (generation !== StorageService.getAccountGeneration()) {
+        await Promise.allSettled(scheduledIds.map((id) => Notifications.cancelScheduledNotificationAsync(id)));
+      }
     }
   },
 
@@ -288,6 +359,13 @@ export const NotificationService = {
    * Cancel all pending scheduled reminder alarms for a specific taskId
    */
   async cancelTaskReminders(taskId: string): Promise<void> {
+    const generation = StorageService.getAccountGeneration();
+    return serializeAlarms(taskId, async () => {
+      if (generation === StorageService.getAccountGeneration()) await this.cancelTaskRemindersNow(taskId);
+    });
+  },
+
+  async cancelTaskRemindersNow(taskId: string): Promise<void> {
     if (Platform.OS === 'web') return;
     try {
       const scheduledIds = await StorageService.removeScheduledReminder(taskId);
@@ -309,10 +387,12 @@ export const NotificationService = {
   async reconcileScheduledReminders(tasks: TaskItem[]): Promise<void> {
     if (Platform.OS === 'web') return;
     try {
+      const generation = StorageService.getAccountGeneration();
       const allReminders = await StorageService.loadScheduledReminders();
       const now = Date.now();
 
       for (const task of tasks) {
+        if (generation !== StorageService.getAccountGeneration()) return;
         const isUpcoming = task.status === 'Upcoming';
         const hasDueTime = task.dueAt ? new Date(task.dueAt).getTime() > now : false;
 
@@ -347,7 +427,15 @@ export const NotificationService = {
     fallbackBody?: string | null
   ): Promise<TaskItem | null> {
     try {
-      const taskId = data.taskId || `task_${Date.now()}`;
+      const generation = StorageService.getAccountGeneration();
+      const session = await StorageService.loadSession();
+      const digits = (value: unknown) => typeof value === 'string' ? value.replace(/\D/g, '') : '';
+      const recipient = digits(data.assigneePhone);
+      const accountPhone = digits(session?.currentUser?.phoneNumber || session?.phoneNumber);
+      if (!data.taskId || !session?.authToken || !session.currentUser?.id ||
+          !StorageService.isActiveUser(Number(session.currentUser.id)) || !recipient || recipient !== accountPhone ||
+          generation !== StorageService.getAccountGeneration()) return null;
+      const taskId = data.taskId;
       const title = data.title || fallbackTitle || 'New Reminder';
       const note = data.note || fallbackBody || '';
       const assignerName = data.senderName || 'A contact';
@@ -361,6 +449,7 @@ export const NotificationService = {
       } else if (Array.isArray(data.remindBefore)) {
         remindBeforeList = data.remindBefore;
       }
+      const repeatPattern = data.repeatPattern || 'none';
 
       const isoDueAt = data.dueAt || undefined;
       const formattedDueText = formatLocalDueDate(isoDueAt, data.dueDateText);
@@ -371,12 +460,15 @@ export const NotificationService = {
         note: note || undefined,
         assignerName,
         assignerInitials,
+        assignerPhone: data.senderPhone || undefined,
         assigneeName: data.assigneeName || 'Me',
+        assigneePhone: data.assigneePhone || undefined,
         assigneeInitials: 'ME',
         isCreatedByMe: false,
         dueDateText: formattedDueText,
         dueAt: isoDueAt,
         remindBefore: remindBeforeList,
+        repeatPattern,
         priority: (data.priority as any) || 'Medium',
         status: 'Upcoming',
         deliveryStatus: 'delivered', // 2 ticks
@@ -385,17 +477,17 @@ export const NotificationService = {
       };
 
       // 1. Commit to persistent local database
-      await StorageService.upsertLocalTask(taskItem);
+      const savedTask = await StorageService.ingestPushTask(taskItem);
+      if (!savedTask || generation !== StorageService.getAccountGeneration()) return null;
 
       // 2. Send Delivery Acknowledgment back to backend (single tick -> double tick)
-      api.ackTaskDelivered(taskId).catch(() => {
-        StorageService.savePendingAck(taskId, 'delivered');
-      });
+      await StorageService.savePendingAck(taskId, 'delivered');
+      if (generation !== StorageService.getAccountGeneration()) return null;
 
       // 3. Schedule local reminder alarms
-      await this.scheduleTaskReminders(taskItem);
+      if (savedTask.status === 'Upcoming') await this.scheduleTaskReminders(savedTask);
 
-      return taskItem;
+      return savedTask;
     } catch (err) {
       console.warn('[NotificationService] Error handling incoming task push:', err);
       return null;
@@ -407,12 +499,14 @@ export const NotificationService = {
    */
   async flushPendingAcks(): Promise<void> {
     try {
+      const generation = StorageService.getAccountGeneration();
       const pending = await StorageService.loadPendingAcks();
       const entries = Object.entries(pending);
       if (entries.length === 0) return;
 
       console.log(`📤 [NotificationService] Flushing ${entries.length} pending offline ACKs...`);
       for (const [taskId, ackType] of entries) {
+        if (generation !== StorageService.getAccountGeneration()) return;
         try {
           if (ackType === 'delivered') {
             await api.ackTaskDelivered(taskId);
@@ -421,7 +515,8 @@ export const NotificationService = {
           } else if (ackType === 'opened') {
             await api.markTaskRead(taskId);
           }
-          await StorageService.removePendingAck(taskId);
+          if (generation !== StorageService.getAccountGeneration()) return;
+          await StorageService.removePendingAck(taskId, ackType);
         } catch {
           // Still offline, will retry on next check
         }
@@ -436,9 +531,11 @@ export const NotificationService = {
    */
   async reconcileDueAlarms(tasks: TaskItem[]): Promise<void> {
     try {
+      const generation = StorageService.getAccountGeneration();
       const now = Date.now();
       for (const task of tasks) {
-        if (!task.isCreatedByMe && task.dueAt) {
+        if (generation !== StorageService.getAccountGeneration()) return;
+        if (!task.isCreatedByMe && task.dueAt && task.status === 'Upcoming') {
           const dueTime = new Date(task.dueAt).getTime();
           if (
             !isNaN(dueTime) &&
@@ -447,11 +544,9 @@ export const NotificationService = {
             task.deliveryStatus !== 'opened'
           ) {
             // Task has fired! Acknowledge notified state (3 ticks)
-            task.deliveryStatus = 'notified';
-            await StorageService.upsertLocalTask(task);
-            api.ackTaskNotified(task.id).catch(() => {
-              StorageService.savePendingAck(task.id, 'notified');
-            });
+            await StorageService.updateLocalTaskDelivery(task.id, 'notified');
+            if (generation !== StorageService.getAccountGeneration()) return;
+            await StorageService.savePendingAck(task.id, 'notified');
           }
         }
       }
@@ -473,13 +568,13 @@ export const NotificationService = {
 
       // If local reminder alarm fired on screen, immediately acknowledge notified state (3 ticks)
       if (data?.type === 'reminder_alarm' && data?.taskId) {
-        api.ackTaskNotified(data.taskId).catch(() => {
-          StorageService.savePendingAck(data.taskId, 'notified');
-        });
-      }
-
-      if (!_notificationsEnabled) {
-        return;
+        const generation = StorageService.getAccountGeneration();
+        StorageService.loadLocalTasks().then((tasks) => {
+          const task = tasks.find((item) => item.id === data.taskId);
+          if (generation === StorageService.getAccountGeneration() && task && !task.isCreatedByMe) {
+            return StorageService.savePendingAck(data.taskId, 'notified');
+          }
+        }).catch(console.warn);
       }
 
       if (handlers?.onReceived) {

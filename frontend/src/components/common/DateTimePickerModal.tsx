@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Modal,
   View,
@@ -43,6 +43,24 @@ const TIME_PRESETS = [
   { label: 'Night', time: '9:00 PM', hour: 9, minute: 0, ampm: 'PM' as const },
 ];
 
+const getNextAvailableDate = () => {
+  const next = new Date();
+  next.setSeconds(0, 0);
+  next.setMinutes(next.getMinutes() + 15);
+  return next;
+};
+
+const get12HourParts = (date: Date) => ({
+  hour: date.getHours() % 12 || 12,
+  minute: date.getMinutes(),
+  ampm: date.getHours() >= 12 ? 'PM' as const : 'AM' as const,
+});
+
+const isSameDay = (d1: Date, d2: Date) =>
+  d1.getFullYear() === d2.getFullYear() &&
+  d1.getMonth() === d2.getMonth() &&
+  d1.getDate() === d2.getDate();
+
 export const DateTimePickerModal: React.FC<DateTimePickerModalProps> = ({
   visible,
   onClose,
@@ -50,11 +68,16 @@ export const DateTimePickerModal: React.FC<DateTimePickerModalProps> = ({
   initialDate,
 }) => {
   const { colors, isDark } = useTheme();
+  const now = new Date();
+  const initialScheduledDate = initialDate && initialDate.getTime() > now.getTime()
+    ? initialDate
+    : getNextAvailableDate();
 
   // Date selection state
-  const now = new Date();
-  const [selectedDate, setSelectedDate] = useState<Date>(initialDate || now);
-  const [dateMode, setDateMode] = useState<'today' | 'tomorrow' | 'calendar'>('today');
+  const [selectedDate, setSelectedDate] = useState<Date>(initialScheduledDate);
+  const [dateMode, setDateMode] = useState<'today' | 'tomorrow' | 'calendar'>(
+    isSameDay(initialScheduledDate, now) ? 'today' : 'calendar'
+  );
 
   // Calendar navigation month/year
   const [displayMonthDate, setDisplayMonthDate] = useState<Date>(
@@ -62,17 +85,47 @@ export const DateTimePickerModal: React.FC<DateTimePickerModalProps> = ({
   );
 
   // Time selection state
-  const [hour, setHour] = useState<number>(5);
-  const [minute, setMinute] = useState<number>(0);
-  const [ampm, setAmpm] = useState<'AM' | 'PM'>('PM');
+  const initialTime = get12HourParts(initialScheduledDate);
+  const [hour, setHour] = useState<number>(initialTime.hour);
+  const [minute, setMinute] = useState<number>(initialTime.minute);
+  const [ampm, setAmpm] = useState<'AM' | 'PM'>(initialTime.ampm);
 
-  const isSameDay = (d1: Date, d2: Date) =>
-    d1.getFullYear() === d2.getFullYear() &&
-    d1.getMonth() === d2.getMonth() &&
-    d1.getDate() === d2.getDate();
+  const isBeforeToday = (date: Date) => {
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return date.getTime() < todayStart.getTime();
+  };
+
+  const getSelectedDateTime = () => {
+    const finalDate = new Date(selectedDate);
+    let h24 = hour % 12;
+    if (ampm === 'PM') h24 += 12;
+    finalDate.setHours(h24, minute, 0, 0);
+    return finalDate;
+  };
+
+  const isScheduleValid = getSelectedDateTime().getTime() > Date.now();
+
+  useEffect(() => {
+    if (!visible) return;
+    const next = initialDate && initialDate.getTime() > Date.now() ? initialDate : getNextAvailableDate();
+    const parts = get12HourParts(next);
+    setSelectedDate(next);
+    setDateMode(isSameDay(next, new Date()) ? 'today' : 'calendar');
+    setDisplayMonthDate(new Date(next.getFullYear(), next.getMonth(), 1));
+    setHour(parts.hour);
+    setMinute(parts.minute);
+    setAmpm(parts.ampm);
+  }, [visible, initialDate]);
 
   const handleSelectToday = () => {
     const today = new Date();
+    const currentSelection = getSelectedDateTime();
+    if (currentSelection.getTime() <= today.getTime()) {
+      const next = getNextAvailableDate();
+      setHour(next.getHours() % 12 || 12);
+      setMinute(next.getMinutes());
+      setAmpm(next.getHours() >= 12 ? 'PM' : 'AM');
+    }
     setSelectedDate(today);
     setDateMode('today');
     setDisplayMonthDate(new Date(today.getFullYear(), today.getMonth(), 1));
@@ -92,11 +145,14 @@ export const DateTimePickerModal: React.FC<DateTimePickerModalProps> = ({
       displayMonthDate.getMonth(),
       dayNumber
     );
+    if (isBeforeToday(newDate)) return;
     setSelectedDate(newDate);
     setDateMode('calendar');
   };
 
   const handlePrevMonth = () => {
+    const currentMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    if (displayMonthDate.getTime() <= currentMonth.getTime()) return;
     setDisplayMonthDate(
       new Date(displayMonthDate.getFullYear(), displayMonthDate.getMonth() - 1, 1)
     );
@@ -160,10 +216,8 @@ export const DateTimePickerModal: React.FC<DateTimePickerModalProps> = ({
   const fullScheduleText = `${dateFormatted} · ${timeFormatted}`;
 
   const handleApply = () => {
-    const finalDate = new Date(selectedDate);
-    let h24 = hour % 12;
-    if (ampm === 'PM') h24 += 12;
-    finalDate.setHours(h24, minute, 0, 0);
+    if (!isScheduleValid) return;
+    const finalDate = getSelectedDateTime();
 
     onApply(fullScheduleText, finalDate);
     onClose();
@@ -174,6 +228,7 @@ export const DateTimePickerModal: React.FC<DateTimePickerModalProps> = ({
   const month = displayMonthDate.getMonth();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const firstDayOfWeek = new Date(year, month, 1).getDay();
+  const isCurrentMonth = year === now.getFullYear() && month === now.getMonth();
 
   const calendarCells: (number | null)[] = [];
   for (let i = 0; i < firstDayOfWeek; i++) {
@@ -325,10 +380,11 @@ export const DateTimePickerModal: React.FC<DateTimePickerModalProps> = ({
                 <View style={styles.calendarNavRow}>
                   <TouchableOpacity
                     onPress={handlePrevMonth}
+                    disabled={isCurrentMonth}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                     style={styles.monthNavButton}
                   >
-                    <Ionicons name="chevron-back" size={20} color={colors.primary} />
+                    <Ionicons name="chevron-back" size={20} color={isCurrentMonth ? colors.textMuted : colors.primary} />
                   </TouchableOpacity>
 
                   <Text style={[styles.monthYearTitle, { color: colors.textPrimary }]}>
@@ -363,15 +419,18 @@ export const DateTimePickerModal: React.FC<DateTimePickerModalProps> = ({
                     const cellDate = new Date(year, month, cellDay);
                     const isSelected = isSameDay(cellDate, selectedDate);
                     const isCurrentToday = isSameDay(cellDate, now);
+                    const isPastDay = isBeforeToday(cellDate);
 
                     return (
                       <TouchableOpacity
                         key={`day_${cellDay}`}
-                        onPress={() => handleSelectCalendarDay(cellDay)}
+                        onPress={() => { if (!isPastDay) handleSelectCalendarDay(cellDay); }}
+                        disabled={isPastDay}
                         style={[
                           styles.dayCell,
                           isSelected && [styles.dayCellSelected, { backgroundColor: colors.primary }],
                           !isSelected && isCurrentToday && [styles.dayCellToday, { borderColor: colors.primary }],
+                          isPastDay && styles.dayCellDisabled,
                         ]}
                       >
                         <Text
@@ -381,7 +440,7 @@ export const DateTimePickerModal: React.FC<DateTimePickerModalProps> = ({
                               ? [styles.dayNumberSelected, { color: '#FFFFFF' }]
                               : isCurrentToday
                               ? [styles.dayNumberToday, { color: colors.primary }]
-                              : { color: colors.textPrimary },
+                              : isPastDay ? { color: colors.textMuted } : { color: colors.textPrimary },
                           ]}
                         >
                           {cellDay}
@@ -400,15 +459,22 @@ export const DateTimePickerModal: React.FC<DateTimePickerModalProps> = ({
             <View style={styles.presetsGrid}>
               {TIME_PRESETS.map((p) => {
                 const isPresetActive = hour === p.hour && minute === p.minute && ampm === p.ampm;
+                const presetDate = new Date(selectedDate);
+                let presetHour = p.hour % 12;
+                if (p.ampm === 'PM') presetHour += 12;
+                presetDate.setHours(presetHour, p.minute, 0, 0);
+                const isPresetDisabled = presetDate.getTime() <= Date.now();
                 return (
                   <TouchableOpacity
                     key={p.label}
                     onPress={() => applyPreset(p)}
+                    disabled={isPresetDisabled}
                     style={[
                       styles.presetCard,
                       isPresetActive
                         ? [styles.presetCardSelected, { backgroundColor: colors.primaryLight, borderColor: colors.primary }]
                         : [styles.presetCardDefault, { backgroundColor: colors.bgSubtle, borderColor: colors.borderDefault }],
+                      isPresetDisabled && styles.disabledControl,
                     ]}
                   >
                     <Text
@@ -572,6 +638,7 @@ export const DateTimePickerModal: React.FC<DateTimePickerModalProps> = ({
             <Button
               title={`Set Schedule (${fullScheduleText})`}
               onPress={handleApply}
+              disabled={!isScheduleValid}
               style={styles.applyButton}
             />
           </View>
@@ -698,6 +765,9 @@ const styles = StyleSheet.create({
     marginVertical: 2,
     borderRadius: radius.pill,
   },
+  dayCellDisabled: {
+    opacity: 0.4,
+  },
   dayCellSelected: {},
   dayCellToday: {
     borderWidth: 1,
@@ -726,6 +796,7 @@ const styles = StyleSheet.create({
   },
   presetCardDefault: {},
   presetCardSelected: {},
+  disabledControl: { opacity: 0.45 },
   presetLabelText: {
     ...typography.caption,
     fontWeight: '600',

@@ -13,6 +13,7 @@ const taskRoutes: FastifyPluginAsync = async (fastify) => {
   // Detail & Modifications
   fastify.get('/:id', TaskController.getTaskDetails);
   fastify.put('/:id', TaskController.updateFields);
+  fastify.delete('/:id', TaskController.deleteTask);
   fastify.patch('/:id/status', TaskController.updateStatus);
   fastify.patch('/:id/read', TaskController.markRead);
   fastify.post('/:id/delivery-ack', TaskController.ackDelivered);

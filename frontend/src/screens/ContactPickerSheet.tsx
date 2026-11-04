@@ -31,7 +31,7 @@ export const ContactPickerSheet: React.FC<ContactPickerSheetProps> = ({
   visible,
   onClose,
 }) => {
-  const { contacts, selectedContact, setSelectedContact, updateContactsRegistration } = useAppStore();
+  const { contacts, selectedContact, setSelectedContact, updateContactsRegistration, currentUser, profileName, phoneNumber } = useAppStore();
   const { colors } = useTheme();
   const [searchQuery, setSearchQuery] = useState('');
   const [isSyncing, setIsSyncing] = useState(false);
@@ -95,6 +95,20 @@ export const ContactPickerSheet: React.FC<ContactPickerSheetProps> = ({
       c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       c.phone.includes(searchQuery)
   );
+
+  const selfContact: Contact = {
+    id: '__self__',
+    name: `${currentUser?.name || profileName || 'Me'} (myself)`,
+    phone: currentUser?.phoneNumber || phoneNumber || '',
+    initials: (currentUser?.name || profileName || 'Me')
+      .split(' ')
+      .map((part: string) => part[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase(),
+    isRegistered: true,
+  };
+  const selfMatches = !searchQuery || selfContact.name.toLowerCase().includes(searchQuery.toLowerCase()) || selfContact.phone.includes(searchQuery);
 
   // Split into Registered vs Unregistered (Option 1: Section Split)
   const registeredContacts = filteredContacts.filter((c) => c.isRegistered);
@@ -280,7 +294,7 @@ export const ContactPickerSheet: React.FC<ContactPickerSheetProps> = ({
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             renderItem={() =>
-              filteredContacts.length === 0 ? (
+              filteredContacts.length === 0 && !selfMatches ? (
                 <View style={styles.emptyContainer}>
                   <Ionicons name="person-outline" size={36} color={colors.textMuted} />
                   <Text style={[styles.emptyText, { color: colors.textMuted }]}>
@@ -289,6 +303,18 @@ export const ContactPickerSheet: React.FC<ContactPickerSheetProps> = ({
                 </View>
               ) : (
                 <View>
+                  {selfMatches && (
+                    <View style={styles.sectionContainer}>
+                      <View style={styles.sectionHeaderRow}>
+                        <View style={styles.sectionTitleWithIcon}>
+                          <Ionicons name="person-circle-outline" size={15} color={colors.primary} style={{ marginRight: 6 }} />
+                          <Text style={[styles.sectionHeaderText, { color: colors.primary }]}>PERSONAL</Text>
+                        </View>
+                      </View>
+                      {renderContactItem(selfContact)}
+                    </View>
+                  )}
+
                   {/* Section 1: Contacts on Reminded */}
                   {registeredContacts.length > 0 && (
                     <View style={styles.sectionContainer}>

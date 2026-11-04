@@ -1,5 +1,31 @@
 # Reminder++ Project Progress & Roadmap
 
+## Phone sign-in update — October 18, 2026
+
+- Restored phone OTP as the main login path. The animated welcome now has a direct Continue with phone action; the Google/Apple availability dialog was removed.
+- Restyled phone entry and OTP verification with the welcome palette, 22px headings, brand header, rounded primary actions, and keyboard-friendly scrolling. The country picker now follows the device theme; profile setup uses the matching heading and header.
+- Updated OTP entry to a single native input behind six responsive boxes, supporting full-code paste and platform autofill. Corrected resend formatting and guarded duplicate verification submissions.
+- Use the server's new-user flag to choose profile setup versus home; apply the returned API token before subsequent authenticated requests.
+- This reuses the existing OTP backend; it does not add an SMS delivery provider or change the pre-existing development authentication fallbacks.
+- Static validation: frontend TypeScript check passed. No automated device or visual verification was performed.
+
+---
+
+## UI update — October 17, 2026
+
+- Implemented the approved animated welcome screen natively, with three auto-advancing walkthrough slides, swipe navigation, brighter progress indicators, compact typography, and light/dark palettes. No new runtime dependencies were added.
+- Wired Welcome into logged-out startup, session restoration, splash navigation, and logout. The existing phone login remains reachable; Google/Apple authentication requires separate provider and backend integration, and the buttons identify this accurately.
+- Implemented the approved home-screen design: steel-blue brand header, simpler task cards, prominent deadlines, and a labeled New reminder button.
+- Added For me / From me segments; All, Overdue, Today, Upcoming, and Completed tabs; combined person and text filtering; and a searchable person-filter bottom sheet with immediate selection and clear controls.
+- Added date-group headings and counts in All, using local-time comparisons of stored timestamps. Kept confirmation and historical states accessible.
+- Replaced the four bottom tabs with Reminders, Activity, and Profile. Activity uses existing requests and task state; task detail returns to the originating screen.
+- Added receiver-only quick completion requests, actual conversation reply counts, compact request/notification notices, and themed initial avatars.
+- Retained phone identity on newly created, received, and accepted reminders for person filtering. Existing records without phone identity use their available names and initials.
+- Static validation: frontend TypeScript check passed. Device interaction and screenshot verification are left to the user under `.agents/rules/no_auto_testing.md`.
+- This is a UI update; earlier claims below about complete offline storage, end-to-end encryption, and production readiness have not been revalidated by this work.
+
+---
+
 **Date & Time**: September 22, 2026 · Latest Update  
 **Project**: Reminder++ (Reminded) — Phone-Number-Based Shared Reminder App  
 **Architecture**: Zero-Knowledge E2EE (Curve25519 + AES-256-GCM), Push-First Sync (FCM HTTP v1 + Expo Push Gateway), Offline-First Local Database Store, Multi-Trigger Local Alarm Scheduler, Bun + Express + MySQL 8.
@@ -107,6 +133,18 @@ The application features a complete **Push-First Sync & Local Reminder Engine**.
 
 ---
 
+### Private Encrypted R2 Media & Retention — 2026-10-23
+
+- [x] Created a private Cloudflare R2 bucket and configured backend S3 credentials through `backend/.env`.
+- [x] Added authenticated presigned R2 upload/download/delete endpoints.
+- [x] Encrypts task photos and voice notes on-device before direct upload to R2.
+- [x] Stores only encrypted media references in the task payload; opaque R2 object IDs are tracked in `task_media` for cleanup.
+- [x] Added task deletion media cleanup and sync deletion events.
+- [x] Added backend retention worker that runs at startup and every 24 hours, deleting completed/cancelled tasks older than 7 days and their R2 objects.
+- [x] Added `completed_at` migration and automatic database initialization for the retention metadata.
+- [ ] Wire Task Detail attachment viewer and audio playback to download ciphertext from R2 and decrypt locally.
+- [ ] Run a live upload/download/delete test after restarting the backend and applying database migrations.
+
 ## 3. Next Steps
 
 1. **End-to-End Push Testing with Live Firebase Credentials**:
@@ -115,3 +153,38 @@ The application features a complete **Push-First Sync & Local Reminder Engine**.
 2. **Audio & Media Offline Sync**:
    - Cache downloaded voice notes and photo attachments in local filesystem on demand.
 
+
+## Cursor sync implementation — 2026-10-18
+
+- Added account-scoped committed change sequences and indexed MySQL feed pages for reminders, comments and contact relations. Already-synced requests read the user's head row only after one-time bootstrap.
+- Replaced the task cache's native memory fallback with SQLite; browser data uses IndexedDB. A page and its device cursor persist atomically, with account isolation and interrupted-sync recovery.
+- Wired startup/sign-in, foreground cooldown, connectivity recovery, push hints and home pull-to-refresh to delta sync. Local alarm events do not fetch task data.
+- Added persistent upload retries for reminder creation/status and real contact responses, matching local/server task IDs, monotonic acknowledgement retries, and safe handling of rejected queue jobs.
+- Restored custom pre-reminder offsets from server data; serialized alarm scheduling and guarded account changes.
+- Validation: TypeScript checks for backend and frontend and `git diff --check`; no database migration, integration/device tests or visual checks run. Rollout and remaining limits are documented in `backend/CURSOR_SYNC.md` and `frontend/CURSOR_SYNC.md`.
+- Still pending: compact snapshots/feed retention, offline media downloads, encrypted key recovery, completion of existing outbound chat, durable server push outbox, and live two-device verification.
+
+
+## Android background notification ingestion — 2026-11-03
+
+- Added SDK 50-compatible `expo-task-manager` notification task, defined before React mounts through `frontend/index.js`.
+- Foreground and headless Android callbacks share serialized processing and a persistent per-account event ledger to avoid duplicate alerts.
+- Restores saved credentials/account scope without navigating or requesting permissions. Existing canonical cursor sync decrypts and commits tasks/chat to SQLite, schedules task alarms, and sends delivered acknowledgements before displaying the local alert. No placeholder task is created from a push summary.
+- Notification dismissal does not remove the SQLite task. Local alerts retain task IDs for existing tap/deep-link handling. Tick updates sync without displaying an alert.
+- Added opt-in `ANDROID_BACKGROUND_PUSH_ENABLED=true` backend setting. Android messages then use high-priority data-only delivery with SDK 50 JSON-body metadata; iOS and the default legacy delivery path remain compatible.
+- Rollout: rebuild/install Android with the new native dependency and open it once to register the task; then enable `ANDROID_BACKGROUND_PUSH_ENABLED=true` in the backend environment and restart the backend. Leave the setting disabled while older Android builds are in use. This flag is global for Android devices, not a per-device capability check.
+- The backend must be reachable from the phone: the current development API URL uses localhost and requires `adb reverse tcp:5001 tcp:5001`, or a reachable API URL for independent devices.
+- Android can delay headless work (Doze, OEM battery restrictions, no network), and force-stopping the app prevents background reception until reopened. Startup/foreground cursor sync remains recovery; immediate execution in all device states cannot be guaranteed.
+- Validation: seven focused background-payload/processing tests, two foreground presentation tests, and four mocked backend push-payload tests passed (run test files separately to isolate Bun module mocks); frontend and backend TypeScript checks passed. Live device reception/dismissal is not yet verified; no pushes were sent and no visual verification was performed.
+- Native Android compile verification was attempted but stopped while the wrapper was downloading Gradle 8.3; a successful native build is still required.
+
+
+## Download triggers and outgoing retries — 2026-11-04
+
+- Incoming task/chat/contact downloads now run only for a new remote push (including one-time recovery from a legacy remote notification tap), explicit pull-to-refresh/retry, or verified login/account change.
+- Restoring an existing session, foregrounding the app, and connectivity recovery read local data and retry outgoing writes/acknowledgements without requesting incoming changes. Local alarm reconciliation remains active.
+- Creating tasks, changing status, and responding to contact requests now upload their mutations without downloading the feed afterward. Uploads and downloads share one account-scoped worker; a push arriving during upload is queued for a subsequent download. A failed pass does not discard a separately queued push.
+- Local reminder and already-saved background alert taps open local data without fetching. Notification responses are consumed once per account so stale cold-start responses do not request the same feed on every launch.
+- This supersedes earlier startup/foreground recovery claims: if a push is missed or Android blocks background execution, the user must pull to refresh (or log in again) to fetch incoming changes. No periodic polling or ordinary app-open download is performed.
+- Token registration, app-control checks, and outgoing retries can still contact the backend; this policy limits incoming reminder/chat/contact downloads, not all network activity.
+- Validation: eight store/coordinator tests, four app-lifecycle/notification-response tests, and seven existing background-ingestion tests passed in separate Bun runs. Frontend TypeScript and targeted diff whitespace checks passed. No native build, push delivery, device, or visual testing was performed for this change.

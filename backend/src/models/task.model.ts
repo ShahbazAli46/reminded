@@ -1,3 +1,5 @@
+import { SyncModel } from './sync.model.js';
+import type { PoolConnection } from 'mysql2/promise';
 import { pool } from '../config/database.js';
 import type { RowDataPacket, ResultSetHeader } from 'mysql2';
 import { normalizePhoneNumber } from '../utils/crypto.utils.js';
@@ -28,9 +30,12 @@ export interface TaskRow extends RowDataPacket {
   priority: TaskPriority;
   status: TaskStatus;
   due_at: Date;
+  remind_before: string[] | string | null;
+  repeat_pattern: 'none' | 'daily' | 'weekly' | 'monthly';
   read_state: ReadState;
   created_at: Date;
   updated_at: Date;
+  completed_at?: Date | null;
 
   // Joined user metadata
   creator_name?: string | null;
@@ -63,45 +68,57 @@ export class TaskModel {
     priority?: TaskPriority;
     status?: TaskStatus;
     dueAt: Date;
+    remindBefore?: string[] | null;
+    repeatPattern?: 'none' | 'daily' | 'weekly' | 'monthly';
   }): Promise<TaskRow> {
     const normalizedPhone = normalizePhoneNumber(data.assigneePhone);
 
-    await pool.query<ResultSetHeader>(
-      `INSERT INTO tasks (
-        id, creator_id, assignee_phone, assignee_id,
-        title, note, attachment_url, audio_note_url, audio_note_duration,
-        encrypted_task_key_for_creator, encrypted_task_key_for_assignee,
-        encrypted_payload, payload_iv, priority, status, due_at, read_state
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sent')`,
-      [
-        data.id,
-        data.creatorId,
-        normalizedPhone,
-        data.assigneeId || null,
-        data.title || null,
-        data.note || null,
-        data.attachmentUrl || null,
-        data.audioNoteUrl || null,
-        data.audioNoteDuration || null,
-        data.encryptedTaskKeyForCreator || null,
-        data.encryptedTaskKeyForAssignee || null,
-        data.encryptedPayload || null,
-        data.payloadIv || null,
-        data.priority || 'medium',
-        data.status || 'upcoming',
-        data.dueAt,
-      ]
-    );
+    let resolvedAssigneeId = data.assigneeId ?? null;
+    return SyncModel.transaction(async connection => {
+      const [assignees] = await connection.query<RowDataPacket[]>('SELECT id FROM users WHERE phone_number = ?', [normalizedPhone]);
+      resolvedAssigneeId = assignees[0]?.id ?? resolvedAssigneeId;
+      return [data.creatorId, ...(resolvedAssigneeId ? [resolvedAssigneeId] : [])];
+    }, async (connection, users) => {
+      await connection.query<ResultSetHeader>(
+        `INSERT INTO tasks (
+          id, creator_id, assignee_phone, assignee_id,
+          title, note, attachment_url, audio_note_url, audio_note_duration,
+          encrypted_task_key_for_creator, encrypted_task_key_for_assignee,
+          encrypted_payload, payload_iv, priority, status, due_at, remind_before, repeat_pattern, read_state
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sent')`,
+        [
+          data.id,
+          data.creatorId,
+          normalizedPhone,
+          resolvedAssigneeId,
+          null,
+          null,
+          null,
+          null,
+          null,
+          data.encryptedTaskKeyForCreator || null,
+          data.encryptedTaskKeyForAssignee || null,
+          data.encryptedPayload || null,
+          data.payloadIv || null,
+          data.priority || 'medium',
+          data.status || 'upcoming',
+          data.dueAt,
+          JSON.stringify(data.remindBefore ?? ['15 min', '5 min']),
+          data.repeatPattern || 'none',
+        ]
+      );
 
-    const created = await this.findById(data.id);
-    return created!;
+      const created = await this.findById(data.id, connection);
+      await SyncModel.publishTask(connection, users, data.id);
+      return created!;
+    }, normalizedPhone);
   }
 
   /**
    * Find task by ID with joined creator & assignee profiles
    */
-  static async findById(id: string): Promise<TaskRow | null> {
-    const [rows] = await pool.query<TaskRow[]>(
+  static async findById(id: string, connection?: PoolConnection): Promise<TaskRow | null> {
+    const [rows] = await (connection ?? pool).query<TaskRow[]>(
       `SELECT 
         t.*,
         uc.name AS creator_name,
@@ -186,10 +203,35 @@ export class TaskModel {
    * Update task status (lifecycle transitions)
    */
   static async updateStatus(id: string, status: TaskStatus): Promise<void> {
-    await pool.query(
-      'UPDATE tasks SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
-      [status, id]
+    await SyncModel.taskTransaction(id, async (connection, users) => {
+      await connection.query(
+        `UPDATE tasks SET status = ?,
+          completed_at = CASE WHEN ? IN ('completed', 'cancelled') THEN CURRENT_TIMESTAMP ELSE NULL END,
+          updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        [status, status, id]
+      );
+      await SyncModel.publishTask(connection, users, id);
+    });
+  }
+
+  static async findExpiredCompleted(cutoff: Date): Promise<string[]> {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id FROM tasks
+       WHERE status IN ('completed', 'cancelled')
+         AND completed_at IS NOT NULL
+         AND completed_at <= ?
+       ORDER BY completed_at ASC
+       LIMIT 500`,
+      [cutoff],
     );
+    return rows.map((row) => String(row.id));
+  }
+
+  static async delete(id: string): Promise<void> {
+    await SyncModel.taskTransaction(id, async (connection, users) => {
+      await connection.query('DELETE FROM tasks WHERE id = ?', [id]);
+      await SyncModel.publishTaskDeletion(connection, users, id);
+    });
   }
 
   /**
@@ -232,29 +274,29 @@ export class TaskModel {
     if (fields.length === 0) return;
 
     values.push(id);
-    await pool.query(
-      `UPDATE tasks SET ${fields.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-      values
-    );
+    await SyncModel.taskTransaction(id, async (connection, users) => {
+      await connection.query(
+        `UPDATE tasks SET ${fields.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        values
+      );
+      await SyncModel.publishTask(connection, users, id);
+    });
   }
 
   /**
    * Mark task read/delivery state with strictly monotonic forward progression:
    * sent (1) -> delivered (2) -> notified (3) -> opened (4)
    */
-  static async updateReadState(id: string, readState: ReadState): Promise<void> {
-    await pool.query(
-      `UPDATE tasks 
-       SET read_state = CASE 
-         WHEN ? = 'opened' THEN 'opened'
-         WHEN ? = 'notified' AND read_state IN ('sent', 'delivered') THEN 'notified'
-         WHEN ? = 'delivered' AND read_state = 'sent' THEN 'delivered'
-         ELSE read_state
-       END,
-       updated_at = CURRENT_TIMESTAMP 
-       WHERE id = ?`,
-      [readState, readState, readState, id]
-    );
+  static async updateReadState(id: string, readState: ReadState): Promise<boolean> {
+    return SyncModel.taskTransaction(id, async (connection, users) => {
+      const [rows] = await connection.query<TaskRow[]>('SELECT * FROM tasks WHERE id = ? FOR UPDATE', [id]);
+      const current = rows[0];
+      const rank: Record<ReadState, number> = { sent: 0, delivered: 1, notified: 2, opened: 3 };
+      if (!current || rank[current.read_state] >= rank[readState]) return false;
+      await connection.query('UPDATE tasks SET read_state = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [readState, id]);
+      await SyncModel.publishTask(connection, users, id);
+      return true;
+    });
   }
 
   /**
@@ -262,13 +304,22 @@ export class TaskModel {
    */
   static async claimUnregisteredTasks(phone: string, userId: number): Promise<number> {
     const normalized = normalizePhoneNumber(phone);
-    const [result] = await pool.query<ResultSetHeader>(
-      `UPDATE tasks 
-       SET assignee_id = ?, updated_at = CURRENT_TIMESTAMP 
-       WHERE assignee_phone = ? AND assignee_id IS NULL`,
-      [userId, normalized]
-    );
-    return result.affectedRows;
+    const [existing] = await pool.query<TaskRow[]>(
+      'SELECT * FROM tasks WHERE assignee_phone = ? AND assignee_id IS NULL', [normalized]);
+    const users = [userId, ...existing.map(row => row.creator_id)];
+    return SyncModel.transaction(users, async (connection, lockedUsers) => {
+      // Operate on the discovered IDs only; a concurrent creator publishes its own new task.
+      let count = 0;
+      for (const task of existing) {
+        const [result] = await connection.query<ResultSetHeader>(
+          'UPDATE tasks SET assignee_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND assignee_id IS NULL',
+          [userId, task.id]);
+        count += result.affectedRows;
+        if (result.affectedRows) await SyncModel.publishTask(connection,
+          lockedUsers.filter(id => id === userId || id === task.creator_id), task.id);
+      }
+      return count;
+    }, normalized);
   }
 
   /**

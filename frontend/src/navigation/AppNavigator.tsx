@@ -11,6 +11,7 @@ import {
 import { useAppStore, AppScreen } from '../store/useAppStore';
 import { SplashScreen } from '../screens/SplashScreen';
 import { PhoneEntryScreen } from '../screens/PhoneEntryScreen';
+import { WelcomeScreen } from '../screens/WelcomeScreen';
 import { OtpVerificationScreen } from '../screens/OtpVerificationScreen';
 import { ProfileSetupScreen } from '../screens/ProfileSetupScreen';
 import { TaskListScreen } from '../screens/TaskListScreen';
@@ -19,6 +20,7 @@ import { CreateTaskScreen } from '../screens/CreateTaskScreen';
 import { WebInvitePage } from '../screens/WebInvitePage';
 import { ProfileScreen } from '../screens/ProfileScreen';
 import { RequestsScreen } from '../screens/RequestsScreen';
+import { ActivityScreen } from '../screens/ActivityScreen';
 import { IncomingRequestModal } from '../screens/IncomingRequestModal';
 import { BlockConfirmationModal } from '../screens/BlockConfirmationModal';
 import { ImageViewerModal } from '../screens/ImageViewerModal';
@@ -30,8 +32,10 @@ const PUSHED_SCREENS = new Set<AppScreen>(['CreateTask', 'TaskDetail']);
 export const AppNavigator: React.FC = () => {
   const { currentScreen, navigateTo } = useAppStore();
 
-  const [baseScreen, setBaseScreen] = useState<AppScreen>('TaskList');
+  const [baseScreen, setBaseScreen] = useState<AppScreen>(currentScreen);
   const [pushedScreen, setPushedScreen] = useState<AppScreen | null>(null);
+  const baseScreenRef = useRef(baseScreen);
+  baseScreenRef.current = baseScreen;
 
   const slideAnim = useRef(new Animated.Value(SCREEN_WIDTH)).current;
   const isAnimatingRef = useRef(false);
@@ -74,15 +78,19 @@ export const AppNavigator: React.FC = () => {
   useEffect(() => {
     const onBackPress = () => {
       if (pushedScreen || PUSHED_SCREENS.has(currentScreen)) {
-        handleDismissPushed('TaskList');
+        handleDismissPushed();
         return true;
       }
-      if (currentScreen === 'Requests' || currentScreen === 'Profile' || currentScreen === 'WebInvite') {
+      if (currentScreen === 'Requests' || currentScreen === 'Activity' || currentScreen === 'Profile' || currentScreen === 'WebInvite') {
         navigateTo('TaskList');
         return true;
       }
       if (currentScreen === 'OtpVerification') {
         navigateTo('PhoneEntry');
+        return true;
+      }
+      if (currentScreen === 'PhoneEntry') {
+        navigateTo('Welcome');
         return true;
       }
       if (currentScreen === 'ProfileSetup') {
@@ -96,7 +104,7 @@ export const AppNavigator: React.FC = () => {
     return () => subscription.remove();
   }, [pushedScreen, currentScreen, baseScreen]);
 
-  const handleDismissPushed = (target: AppScreen = baseScreen) => {
+  const handleDismissPushed = (target: AppScreen = baseScreenRef.current) => {
     isAnimatingRef.current = true;
     Animated.timing(slideAnim, {
       toValue: SCREEN_WIDTH,
@@ -125,7 +133,7 @@ export const AppNavigator: React.FC = () => {
       },
       onPanResponderRelease: (_, gestureState) => {
         if (gestureState.dx > SCREEN_WIDTH * 0.3 || gestureState.vx > 0.5) {
-          handleDismissPushed('TaskList');
+          handleDismissPushed();
         } else {
           Animated.spring(slideAnim, {
             toValue: 0,
@@ -143,6 +151,8 @@ export const AppNavigator: React.FC = () => {
         return <SplashScreen />;
       case 'PhoneEntry':
         return <PhoneEntryScreen />;
+      case 'Welcome':
+        return <WelcomeScreen />;
       case 'OtpVerification':
         return <OtpVerificationScreen />;
       case 'ProfileSetup':
@@ -151,6 +161,8 @@ export const AppNavigator: React.FC = () => {
         return <TaskListScreen />;
       case 'Requests':
         return <RequestsScreen />;
+      case 'Activity':
+        return <ActivityScreen />;
       case 'Profile':
         return <ProfileScreen />;
       case 'WebInvite':
@@ -165,7 +177,7 @@ export const AppNavigator: React.FC = () => {
       case 'CreateTask':
         return <CreateTaskScreen onBack={() => handleDismissPushed('TaskList')} />;
       case 'TaskDetail':
-        return <TaskDetailScreen onBack={() => handleDismissPushed('TaskList')} />;
+        return <TaskDetailScreen onBack={() => handleDismissPushed()} />;
       default:
         return null;
     }

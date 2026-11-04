@@ -1,6 +1,10 @@
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import { TaskItem } from '../components/tasks/TaskRowCard';
+import type { ChatMessage } from '../components/chat/ChatBubble';
+import type { ReminderRequest } from '../store/useAppStore';
+import { LocalDatabase } from './localDatabase';
+import type { SyncPage, PreparedChange, LocalSyncState, PendingMutation } from './syncTypes';
 
 const SESSION_STORAGE_KEY = 'remindd_user_session_v1';
 const LOCAL_TASKS_STORAGE_KEY = 'remindd_local_tasks_db_v1';
@@ -72,7 +76,127 @@ const universalStorage = {
   },
 };
 
+let activeUserId: number | null = null;
+let accountGeneration = 0;
+const scoped = (key: string) => `user:${activeUserId ?? 'guest'}:${key}`;
+const SYNC_STATE_KEY = 'sync_state_v2';
+const CHAT_KEY = 'chat_messages_v2';
+const REQUESTS_KEY = 'requests_v2';
+const OUTBOX_KEY = 'mutations_v2';
+const parse = <T>(value: string | null, fallback: T): T => value === null ? fallback : JSON.parse(value);
+
 export const StorageService = {
+  getAccountGeneration() { return accountGeneration; },
+  isActiveUser(userId: number) { return activeUserId === userId; },
+  async activateUser(userId: number | null): Promise<void> {
+    if (activeUserId !== userId) accountGeneration++;
+    activeUserId = userId;
+    if (userId === null) return;
+    // Import the old task cache once, only for the account that owned its session.
+    const session = await this.loadSession();
+    if (activeUserId !== userId || session?.authToken?.startsWith('dev_mock_') || Number(session?.currentUser?.id) !== userId) return;
+    const key = scoped(LOCAL_TASKS_STORAGE_KEY);
+    if (await LocalDatabase.getItem(key) !== null) return;
+    const legacy = await universalStorage.getItem(LOCAL_TASKS_STORAGE_KEY);
+    if (legacy && activeUserId === userId) await LocalDatabase.setItem(key, legacy);
+  },
+  async loadSyncState(userId: number): Promise<LocalSyncState> {
+    if (activeUserId !== userId) throw new Error('Sync account changed');
+    const state = await LocalDatabase.getItem(scoped(SYNC_STATE_KEY));
+    return parse(state, { cursor: '0', rawTasks: {} });
+  },
+  async loadLocalChats(): Promise<Record<string, ChatMessage[]>> {
+    return parse(await LocalDatabase.getItem(scoped(CHAT_KEY)), {});
+  },
+  async loadLocalRequests(): Promise<ReminderRequest[]> {
+    return parse(await LocalDatabase.getItem(scoped(REQUESTS_KEY)), []);
+  },
+  async loadPendingMutations(): Promise<PendingMutation[]> {
+    return parse(await LocalDatabase.getItem(scoped(OUTBOX_KEY)), []);
+  },
+  async enqueueMutation(mutation: PendingMutation, task?: TaskItem): Promise<void> {
+    const outboxKey = scoped(OUTBOX_KEY), taskKey = scoped(LOCAL_TASKS_STORAGE_KEY), requestsKey = scoped(REQUESTS_KEY);
+    await LocalDatabase.update([outboxKey, taskKey, requestsKey], (values) => {
+      const jobs = parse<PendingMutation[]>(values[outboxKey], []);
+      if (!jobs.some((job) => job.id === mutation.id)) jobs.push(mutation);
+      const writes: Record<string, string> = { [outboxKey]: JSON.stringify(jobs) };
+      if (mutation.kind === 'contact') {
+        writes[requestsKey] = JSON.stringify(parse<ReminderRequest[]>(values[requestsKey], []).filter((request) => request.id !== mutation.entityId));
+      }
+      if (task) {
+        const tasks = parse<TaskItem[]>(values[taskKey], []);
+        const index = tasks.findIndex((item) => item.id === task.id);
+        if (index < 0) tasks.unshift(task);
+        else tasks[index] = mutation.kind === 'status'
+          ? { ...tasks[index], status: task.status, completedAt: task.completedAt } : task;
+        writes[taskKey] = JSON.stringify(tasks);
+      }
+      return { values: writes, result: undefined };
+    });
+  },
+  async removePendingMutation(id: string): Promise<void> {
+    const key = scoped(OUTBOX_KEY);
+    await LocalDatabase.update([key], (values) => ({
+      values: { [key]: JSON.stringify(parse<PendingMutation[]>(values[key], []).filter((job) => job.id !== id)) },
+      result: undefined,
+    }));
+  },
+  async rejectPendingMutation(id: string, error: string): Promise<void> {
+    const key = scoped(OUTBOX_KEY);
+    await LocalDatabase.update([key], (values) => ({
+      values: { [key]: JSON.stringify(parse<PendingMutation[]>(values[key], []).map((job) =>
+        job.id === id ? { ...job, failed: true, error } : job)) }, result: undefined,
+    }));
+  },
+  async applySyncPage(userId: number, expectedCursor: string, page: SyncPage, prepared: PreparedChange[]) {
+    const generation = accountGeneration;
+    const stateKey = scoped(SYNC_STATE_KEY), taskKey = scoped(LOCAL_TASKS_STORAGE_KEY);
+    const chatKey = scoped(CHAT_KEY), requestsKey = scoped(REQUESTS_KEY);
+    const outboxKey = scoped(OUTBOX_KEY);
+    return LocalDatabase.update([stateKey, taskKey, chatKey, requestsKey, outboxKey], (values) => {
+      if (activeUserId !== userId || generation !== accountGeneration) throw new Error('Sync account changed');
+      const syncState = parse<LocalSyncState>(values[stateKey], { cursor: '0', rawTasks: {} });
+      if (syncState.cursor !== expectedCursor) throw new Error('Sync cursor changed during download');
+      const tasks = new Map(parse<TaskItem[]>(values[taskKey], []).map((task) => [task.id, task]));
+      const chats = parse<Record<string, ChatMessage[]>>(values[chatKey], {});
+      const requests = new Map(parse<ReminderRequest[]>(values[requestsKey], []).map((request) => [request.id, request]));
+      const jobs = parse<PendingMutation[]>(values[outboxKey], []);
+      for (const change of prepared) {
+        if (change.entity === 'task') {
+          if (change.operation === 'delete') {
+            tasks.delete(change.id); delete syncState.rawTasks[change.id]; delete chats[change.id];
+          } else if (change.task) {
+            const current = tasks.get(change.id);
+            const pendingStatus = [...jobs].reverse().find((job) => job.entityId === change.id && job.kind === 'status');
+            tasks.set(change.id, { ...current, ...change.task,
+              ...(pendingStatus && current ? { status: current.status, completedAt: current.completedAt } : {}),
+            });
+            if (change.raw) syncState.rawTasks[change.id] = change.raw;
+          }
+        } else if (change.entity === 'comment' && change.taskId) {
+          syncState.rawComments ||= {};
+          if (change.operation === 'delete') delete syncState.rawComments[change.id];
+          else if (change.raw) syncState.rawComments[change.id] = change.raw;
+          const thread = chats[change.taskId] || [];
+          const index = thread.findIndex((comment) => comment.id === change.id);
+          if (change.operation === 'delete') chats[change.taskId] = thread.filter((comment) => comment.id !== change.id);
+          else if (change.comment) {
+            if (index < 0) chats[change.taskId] = [...thread, change.comment];
+            else { thread[index] = change.comment; chats[change.taskId] = thread; }
+          }
+        } else if (change.entity === 'contact') {
+          if (change.request && !jobs.some((job) => job.kind === 'contact' && job.entityId === change.id)) requests.set(change.id, change.request);
+          else requests.delete(change.id);
+        }
+      }
+      syncState.cursor = page.cursor;
+      const result = { tasks: [...tasks.values()], chatMessages: chats, pendingRequests: [...requests.values()] };
+      return { values: {
+        [stateKey]: JSON.stringify(syncState), [taskKey]: JSON.stringify(result.tasks),
+        [chatKey]: JSON.stringify(chats), [requestsKey]: JSON.stringify(result.pendingRequests),
+      }, result };
+    });
+  },
   // ==========================================
   // 1. User Session & Cryptographic Secrets
   // ==========================================
@@ -126,17 +250,12 @@ export const StorageService = {
   // 2. Local Database for Assigned & Created Tasks
   // ==========================================
   async saveLocalTasks(tasks: TaskItem[]): Promise<void> {
-    try {
-      const serialized = JSON.stringify(tasks);
-      await universalStorage.setItem(LOCAL_TASKS_STORAGE_KEY, serialized);
-    } catch (err) {
-      console.warn('[StorageService] Error saving local tasks database:', err);
-    }
+    await LocalDatabase.setItem(scoped(LOCAL_TASKS_STORAGE_KEY), JSON.stringify(tasks));
   },
 
   async loadLocalTasks(): Promise<TaskItem[]> {
     try {
-      const raw = await universalStorage.getItem(LOCAL_TASKS_STORAGE_KEY);
+      const raw = await LocalDatabase.getItem(scoped(LOCAL_TASKS_STORAGE_KEY));
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
@@ -153,29 +272,58 @@ export const StorageService = {
    * Idempotently insert or update a task record in the local database
    */
   async upsertLocalTask(task: TaskItem): Promise<TaskItem[]> {
-    try {
-      const currentTasks = await this.loadLocalTasks();
-      const existingIndex = currentTasks.findIndex((t) => t.id === task.id);
-
-      let updatedTasks: TaskItem[];
-      if (existingIndex >= 0) {
-        // Update in-place
-        updatedTasks = [...currentTasks];
-        updatedTasks[existingIndex] = {
-          ...updatedTasks[existingIndex],
-          ...task,
-        };
-      } else {
-        // Prepend new incoming task to top of list
-        updatedTasks = [task, ...currentTasks];
-      }
-
-      await this.saveLocalTasks(updatedTasks);
-      return updatedTasks;
-    } catch (err) {
-      console.warn('[StorageService] Error upserting local task:', err);
-      return [];
-    }
+    const key = scoped(LOCAL_TASKS_STORAGE_KEY);
+    return LocalDatabase.update([key], (values) => {
+      const tasks = parse<TaskItem[]>(values[key], []);
+      const index = tasks.findIndex((current) => current.id === task.id);
+      if (index < 0) tasks.unshift(task);
+      else tasks[index] = { ...tasks[index], ...task };
+      return { values: { [key]: JSON.stringify(tasks) }, result: tasks };
+    });
+  },
+  async updateLocalTaskDelivery(taskId: string, deliveryStatus: NonNullable<TaskItem['deliveryStatus']>): Promise<TaskItem[]> {
+    const key = scoped(LOCAL_TASKS_STORAGE_KEY);
+    return LocalDatabase.update([key], (values) => {
+      const rank = { sent: 1, delivered: 2, notified: 3, opened: 4 };
+      const tasks = parse<TaskItem[]>(values[key], []).map((task) => task.id === taskId &&
+        rank[deliveryStatus] > rank[task.deliveryStatus || 'sent'] ? { ...task, deliveryStatus } : task);
+      return { values: { [key]: JSON.stringify(tasks) }, result: tasks };
+    });
+  },
+  async removeLocalTask(taskId: string): Promise<void> {
+    const taskKey = scoped(LOCAL_TASKS_STORAGE_KEY);
+    const stateKey = scoped(SYNC_STATE_KEY);
+    const chatKey = scoped(CHAT_KEY);
+    await LocalDatabase.update([taskKey, stateKey, chatKey], (values) => {
+      const tasks = parse<TaskItem[]>(values[taskKey], []).filter((task) => task.id !== taskId);
+      const syncState = parse<LocalSyncState>(values[stateKey], { cursor: '0', rawTasks: {} });
+      delete syncState.rawTasks[taskId];
+      const chats = parse<Record<string, ChatMessage[]>>(values[chatKey], {});
+      delete chats[taskId];
+      return {
+        values: {
+          [taskKey]: JSON.stringify(tasks),
+          [stateKey]: JSON.stringify(syncState),
+          [chatKey]: JSON.stringify(chats),
+        },
+        result: undefined,
+      };
+    });
+  },
+  async ingestPushTask(task: TaskItem): Promise<TaskItem | null> {
+    const userId = activeUserId, generation = accountGeneration;
+    if (userId === null) return null;
+    const taskKey = scoped(LOCAL_TASKS_STORAGE_KEY), stateKey = scoped(SYNC_STATE_KEY);
+    return LocalDatabase.update([taskKey, stateKey], (values) => {
+      if (activeUserId !== userId || accountGeneration !== generation) throw new Error('Push account changed');
+      const tasks = parse<TaskItem[]>(values[taskKey], []);
+      const state = parse<LocalSyncState>(values[stateKey], { cursor: '0', rawTasks: {} });
+      const existing = tasks.find((item) => item.id === task.id);
+      // Push has no committed feed version: it must never overwrite canonical data.
+      if (state.rawTasks[task.id]) return { values: {}, result: existing || null };
+      if (existing) return { values: {}, result: existing };
+      return { values: { [taskKey]: JSON.stringify([task, ...tasks]) }, result: task };
+    });
   },
 
   /**
@@ -217,18 +365,17 @@ export const StorageService = {
   // 3. Local Scheduled Reminder Alarms Mappings
   // ==========================================
   async saveScheduledReminder(taskId: string, notificationIds: string[]): Promise<void> {
-    try {
-      const allReminders = await this.loadScheduledReminders();
-      allReminders[taskId] = notificationIds;
-      await universalStorage.setItem(SCHEDULED_REMINDERS_KEY, JSON.stringify(allReminders));
-    } catch (err) {
-      console.warn('[StorageService] Error saving scheduled reminder mapping:', err);
-    }
+    const key = scoped(SCHEDULED_REMINDERS_KEY);
+    await LocalDatabase.update([key], (values) => {
+      const reminders = parse<Record<string, string[]>>(values[key], {});
+      reminders[taskId] = notificationIds;
+      return { values: { [key]: JSON.stringify(reminders) }, result: undefined };
+    });
   },
 
   async loadScheduledReminders(): Promise<Record<string, string[]>> {
     try {
-      const raw = await universalStorage.getItem(SCHEDULED_REMINDERS_KEY);
+      const raw = await LocalDatabase.getItem(scoped(SCHEDULED_REMINDERS_KEY));
       if (raw) {
         return JSON.parse(raw) as Record<string, string[]>;
       }
@@ -239,34 +386,31 @@ export const StorageService = {
   },
 
   async removeScheduledReminder(taskId: string): Promise<string[]> {
-    try {
-      const allReminders = await this.loadScheduledReminders();
-      const ids = allReminders[taskId] || [];
-      delete allReminders[taskId];
-      await universalStorage.setItem(SCHEDULED_REMINDERS_KEY, JSON.stringify(allReminders));
-      return ids;
-    } catch (err) {
-      console.warn('[StorageService] Error removing scheduled reminder mapping:', err);
-      return [];
-    }
+    const key = scoped(SCHEDULED_REMINDERS_KEY);
+    return LocalDatabase.update([key], (values) => {
+      const reminders = parse<Record<string, string[]>>(values[key], {});
+      const ids = reminders[taskId] || [];
+      delete reminders[taskId];
+      return { values: { [key]: JSON.stringify(reminders) }, result: ids };
+    });
   },
 
   // ==========================================
   // 4. Offline ACK Outbox & Retry Queue
   // ==========================================
   async savePendingAck(taskId: string, ackType: 'delivered' | 'notified' | 'opened'): Promise<void> {
-    try {
-      const allAcks = await this.loadPendingAcks();
-      allAcks[taskId] = ackType;
-      await universalStorage.setItem(PENDING_ACKS_STORAGE_KEY, JSON.stringify(allAcks));
-    } catch (err) {
-      console.warn('[StorageService] Error saving pending ACK:', err);
-    }
+    const key = scoped(PENDING_ACKS_STORAGE_KEY);
+    await LocalDatabase.update([key], (values) => {
+      const acks = parse<Record<string, 'delivered' | 'notified' | 'opened'>>(values[key], {});
+      const rank = { delivered: 1, notified: 2, opened: 3 };
+      if (!acks[taskId] || rank[ackType] > rank[acks[taskId]]) acks[taskId] = ackType;
+      return { values: { [key]: JSON.stringify(acks) }, result: undefined };
+    });
   },
 
   async loadPendingAcks(): Promise<Record<string, 'delivered' | 'notified' | 'opened'>> {
     try {
-      const raw = await universalStorage.getItem(PENDING_ACKS_STORAGE_KEY);
+      const raw = await LocalDatabase.getItem(scoped(PENDING_ACKS_STORAGE_KEY));
       if (raw) {
         return JSON.parse(raw) as Record<string, 'delivered' | 'notified' | 'opened'>;
       }
@@ -276,27 +420,25 @@ export const StorageService = {
     return {};
   },
 
-  async removePendingAck(taskId: string): Promise<void> {
-    try {
-      const allAcks = await this.loadPendingAcks();
-      delete allAcks[taskId];
-      await universalStorage.setItem(PENDING_ACKS_STORAGE_KEY, JSON.stringify(allAcks));
-    } catch (err) {
-      console.warn('[StorageService] Error removing pending ACK:', err);
-    }
+  async removePendingAck(taskId: string, expected?: 'delivered' | 'notified' | 'opened'): Promise<void> {
+    const key = scoped(PENDING_ACKS_STORAGE_KEY);
+    await LocalDatabase.update([key], (values) => {
+      const acks = parse<Record<string, 'delivered' | 'notified' | 'opened'>>(values[key], {});
+      if (!expected || acks[taskId] === expected) delete acks[taskId];
+      return { values: { [key]: JSON.stringify(acks) }, result: undefined };
+    });
   },
 
   // ==========================================
   // 5. Global Teardown (On Logout)
   // ==========================================
   async clearAllLocalData(): Promise<void> {
-    try {
-      await universalStorage.removeItem(SESSION_STORAGE_KEY);
-      await universalStorage.removeItem(LOCAL_TASKS_STORAGE_KEY);
-      await universalStorage.removeItem(SCHEDULED_REMINDERS_KEY);
-      await universalStorage.removeItem(PENDING_ACKS_STORAGE_KEY);
-    } catch (err) {
-      console.warn('[StorageService] Error during complete local data clear:', err);
-    }
+    accountGeneration++;
+    const keys = [LOCAL_TASKS_STORAGE_KEY, SCHEDULED_REMINDERS_KEY, PENDING_ACKS_STORAGE_KEY,
+      SYNC_STATE_KEY, CHAT_KEY, REQUESTS_KEY, OUTBOX_KEY].map(scoped);
+    activeUserId = null;
+    await LocalDatabase.update([], () => ({ values: Object.fromEntries(keys.map((key) => [key, null])), result: undefined }));
+    await universalStorage.removeItem(SESSION_STORAGE_KEY);
+    await universalStorage.removeItem(LOCAL_TASKS_STORAGE_KEY);
   },
 };

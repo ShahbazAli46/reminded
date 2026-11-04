@@ -3,6 +3,7 @@ import { config } from './config/env.js';
 import { testDbConnection } from './config/database.js';
 import { initDatabase } from './database/init.js';
 import { OtpModel } from './models/otp.model.js';
+import { TaskService } from './services/task.service.js';
 
 function startOtpCleanupWorker() {
   const ONE_HOUR_MS = 60 * 60 * 1000;
@@ -35,6 +36,24 @@ function startOtpCleanupWorker() {
   }
 }
 
+function startTaskRetentionWorker() {
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const run = async () => {
+    try {
+      const result = await TaskService.purgeExpiredTasks(7);
+      if (result.deleted > 0 || result.failed > 0) {
+        console.log(`🧹 Task retention cleanup: deleted ${result.deleted}, failed ${result.failed}.`);
+      }
+    } catch (err: any) {
+      console.warn(`Task retention cleanup error: ${err.message}`);
+    }
+  };
+
+  void run();
+  const interval = setInterval(() => { void run(); }, ONE_DAY_MS);
+  if (typeof interval.unref === 'function') interval.unref();
+}
+
 async function bootstrap() {
   console.log(`Starting Reminder++ Backend in ${config.nodeEnv} mode (Fastify)...`);
 
@@ -50,6 +69,7 @@ async function bootstrap() {
 
   // Start background maintenance jobs
   startOtpCleanupWorker();
+  startTaskRetentionWorker();
 
   const app = await buildApp();
 

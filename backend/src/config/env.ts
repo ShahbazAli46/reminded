@@ -10,6 +10,15 @@ export const config = {
   adminApiKey: process.env.ADMIN_API_KEY || 'supersecretadminkey_reminder_2026',
   jwtSecret: process.env.JWT_SECRET || 'reminder_jwt_secret_dev_key_2026',
 
+  r2: {
+    accountId: process.env.R2_ACCOUNT_ID || '',
+    endpoint: process.env.R2_ENDPOINT || '',
+    bucket: process.env.R2_BUCKET || 'reminder',
+    region: process.env.R2_REGION || 'auto',
+    accessKeyId: process.env.R2_ACCESS_KEY_ID || '',
+    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY || '',
+  },
+
   db: {
     host: process.env.DB_HOST || '127.0.0.1',
     port: parseInt(process.env.DB_PORT || '3306', 10),
@@ -18,6 +27,8 @@ export const config = {
     database: process.env.DB_NAME || 'reminder_app_db',
     connectionLimit: parseInt(process.env.DB_CONNECTION_LIMIT || '10', 10),
   },
+
+  androidBackgroundPushEnabled: process.env.ANDROID_BACKGROUND_PUSH_ENABLED === 'true',
 
   firebase: {
     projectId: process.env.FIREBASE_PROJECT_ID || '',

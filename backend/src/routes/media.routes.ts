@@ -6,8 +6,10 @@ const mediaRoutes: FastifyPluginAsync = async (fastify) => {
   // All media routes require JWT user authentication
   fastify.addHook('preHandler', requireUserAuth);
 
-  // Upload single file (e.g. audio note)
-  fastify.post('/upload', MediaController.uploadMedia);
+  // Clients encrypt media locally, then upload directly to the private R2 bucket.
+  fastify.post('/upload-url', MediaController.createUploadUrl);
+  fastify.get('/:objectId/download-url', MediaController.createDownloadUrl);
+  fastify.delete('/:objectId', MediaController.deleteMedia);
 };
 
 export default mediaRoutes;

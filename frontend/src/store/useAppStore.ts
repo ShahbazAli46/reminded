@@ -8,9 +8,12 @@ import { CryptoService } from '../services/cryptoService';
 import { StorageService } from '../services/storageService';
 import { NotificationService } from '../services/notificationService';
 import { Platform } from 'react-native';
+import { syncUserData, flushPendingMutations } from '../services/syncService';
+import type { ReminderFilter } from '../utils/reminders';
 
 export type AppScreen =
   | 'Splash'
+  | 'Welcome'
   | 'PhoneEntry'
   | 'OtpVerification'
   | 'ProfileSetup'
@@ -19,11 +22,13 @@ export type AppScreen =
   | 'CreateTask'
   | 'WebInvite'
   | 'Profile'
+  | 'Activity'
   | 'Requests';
 
 export interface ReminderRequest {
   id: string;
   senderName: string;
+  senderId?: number;
   senderPhone: string;
   senderInitials: string;
   taskTitle: string;
@@ -92,18 +97,26 @@ interface AppState {
   registerPushToken: () => Promise<void>;
   fetchIdentityFingerprint: () => Promise<void>;
   initSession: () => Promise<void>;
+  restoreBackgroundSession: () => Promise<boolean>;
+  syncData: (retryRejected?: boolean) => Promise<void>;
+  uploadPendingChanges: (retryRejected?: boolean) => Promise<void>;
+  isSyncing: boolean;
+  syncError: string | null;
   logout: () => void;
 
   // Dashboard & Task List
   segmentIndex: number; // 0 = Assigned to me, 1 = Created by me
-  selectedFilter: 'All' | 'Upcoming' | 'Pending' | 'Completed';
+  selectedFilter: ReminderFilter;
   setSegmentIndex: (index: number) => void;
-  setSelectedFilter: (filter: 'All' | 'Upcoming' | 'Pending' | 'Completed') => void;
+  setSelectedFilter: (filter: ReminderFilter) => void;
+  selectedPersonKey: string | null;
+  setSelectedPersonKey: (key: string | null) => void;
 
   tasks: TaskItem[];
   activeTaskId: string | null;
   selectTask: (taskId: string) => void;
-  addTask: (task: Omit<TaskItem, 'id'>) => void;
+  addTask: (task: Omit<TaskItem, 'id'> & { id?: string }, payload?: Parameters<typeof api.createTask>[0]) => Promise<void>;
+  deleteTask: (taskId: string) => Promise<void>;
   receiveAssignedTask: (task: TaskItem) => void;
   updateTaskStatus: (taskId: string, newStatus: TaskStatus) => void;
   updateTaskDeliveryStatus: (taskId: string, status: 'sent' | 'delivered' | 'notified' | 'opened') => void;
@@ -116,6 +129,7 @@ interface AppState {
   // Chat Thread
   chatMessages: Record<string, ChatMessage[]>;
   sendChatMessage: (taskId: string, content: string, type?: 'text' | 'voice' | 'image') => void;
+  receiveChatMessage: (taskId: string, message: ChatMessage) => void;
   retryChatMessage: (taskId: string, messageId: string) => void;
 
   // Contacts
@@ -126,6 +140,7 @@ interface AppState {
 
   // Reminder Requests
   pendingRequests: ReminderRequest[];
+  respondToSyncedRequest: (requestId: string, action: 'accept' | 'decline' | 'block') => void;
   approveRequest: (requestId: string) => void;
   declineRequest: (requestId: string) => void;
   blockRequest: (requestId: string) => void;
@@ -152,11 +167,22 @@ interface AppState {
   toggleWebInviteState: () => void;
 }
 
+let syncInFlight: Promise<void> | null = null;
+let syncOwnerToken: string | null = null;
+let syncOwnerGeneration = -1;
+let pendingDownload = false;
+let pendingUpload = false;
+let retryPendingRejected = false;
+
 export const useAppStore = create<AppState>((set, get) => ({
   // Navigation & Network
-  currentScreen: 'TaskList',
+  currentScreen: 'Welcome',
   isOffline: false,
-  setOffline: (offline) => set({ isOffline: offline }),
+  setOffline: (offline) => {
+    const wasOffline = get().isOffline;
+    set({ isOffline: offline });
+    if (wasOffline && !offline) get().uploadPendingChanges().catch(() => {});
+  },
   navigateTo: (screen) => set({ currentScreen: screen }),
 
   // Remote App Control & Maintenance
@@ -244,9 +270,15 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       if (res?.success && res?.data) {
         const { token, user, isNewUser } = res.data;
+        api.setToken(token);
+        await StorageService.activateUser(Number(user.id));
+        const [tasks, chatMessages, pendingRequests] = await Promise.all([
+          StorageService.loadLocalTasks(), StorageService.loadLocalChats(), StorageService.loadLocalRequests(),
+        ]);
         const userWithPhone = { ...user, phoneNumber: user.phoneNumber || phoneNumber };
         set({
           authToken: token,
+          tasks, chatMessages, pendingRequests,
           currentUser: userWithPhone,
           profileName: user.name || '',
           isLoadingAuth: false,
@@ -259,12 +291,13 @@ export const useAppStore = create<AppState>((set, get) => ({
           profileName: user.name || '',
         });
 
+        get().syncData(true).catch(() => {});
         // Trigger FCM sync on user login
         NotificationService.registerForPushNotifications({ forceSync: true }).then((t) => {
           if (t) set({ fcmToken: t });
         }).catch(() => {});
 
-        return { success: true, isNewUser: true };
+        return { success: true, isNewUser: Boolean(isNewUser) };
       } else if (code === '123456') {
         // Dev fallback
         const mockUser = {
@@ -369,6 +402,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  isSyncing: false,
+  syncError: null,
+  // Downloads are explicitly requested by login, push, or manual refresh only.
+  syncData: (retryRejected = false) => requestSync(true, retryRejected),
+  uploadPendingChanges: (retryRejected = false) => requestSync(false, retryRejected),
+
+  // Restore only credentials and account scope: headless execution must not navigate,
+  // request permissions, register tokens, or generate identity keys.
+  restoreBackgroundSession: async () => {
+    if (get().authToken && get().currentUser && StorageService.isActiveUser(get().currentUser!.id)) return true;
+    const generation = StorageService.getAccountGeneration();
+    const session = await StorageService.loadSession();
+    if (generation !== StorageService.getAccountGeneration() || !session?.authToken ||
+        session.authToken.startsWith('dev_mock_') || !session.currentUser?.id) return false;
+    api.setToken(session.authToken);
+    await StorageService.activateUser(Number(session.currentUser.id));
+    if (!StorageService.isActiveUser(Number(session.currentUser.id))) return false;
+    const ownerGeneration = StorageService.getAccountGeneration();
+    const [tasks, chatMessages, pendingRequests] = await Promise.all([
+      StorageService.loadLocalTasks(), StorageService.loadLocalChats(), StorageService.loadLocalRequests(),
+    ]);
+    if (ownerGeneration !== StorageService.getAccountGeneration() ||
+        !StorageService.isActiveUser(Number(session.currentUser.id))) return false;
+    NotificationService.setNotificationsEnabled(session.notificationsEnabled !== false);
+    set({ authToken: session.authToken, currentUser: session.currentUser,
+      notificationsEnabled: session.notificationsEnabled !== false, tasks, chatMessages, pendingRequests });
+    return true;
+  },
+
   initSession: async () => {
     try {
       const session = await StorageService.loadSession();
@@ -381,6 +443,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         NotificationService.setNotificationsEnabled(notifEnabled);
         set((state) => ({
           authToken: session.authToken !== undefined ? session.authToken : state.authToken,
+          currentScreen: state.currentScreen === 'Welcome' || state.currentScreen === 'Splash'
+            ? session.authToken ? 'TaskList' : 'Welcome'
+            : state.currentScreen,
           phoneNumber: session.phoneNumber || state.phoneNumber,
           profileName: session.profileName || state.profileName,
           currentUser: session.currentUser || (session.phoneNumber ? {
@@ -394,7 +459,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           fcmToken: session.fcmToken || null,
         }));
 
-        // On app boot: delta check locally; zero network calls if token is unchanged
+        // Token registration is independent of downloading reminders.
         if (notifEnabled) {
           NotificationService.registerForPushNotifications({ forceSync: false }).then((token) => {
             if (token) set({ fcmToken: token });
@@ -402,22 +467,16 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       }
 
-      // Load local database tasks & auto-prune completed tasks older than 7 days
-      const localTasks = await StorageService.loadLocalTasks();
-      if (localTasks && localTasks.length > 0) {
-        const pruned = await StorageService.pruneExpiredCompletedTasks(7);
-        const effectiveTasks = pruned.length > 0 ? pruned : localTasks;
-        set({ tasks: effectiveTasks });
-        NotificationService.reconcileScheduledReminders(effectiveTasks).catch(() => {});
-        NotificationService.reconcileDueAlarms(effectiveTasks).catch(() => {});
-      } else {
-        // Seed default initial tasks on fresh install and persist to local DB
-        await StorageService.saveLocalTasks(INITIAL_TASKS);
-        NotificationService.reconcileScheduledReminders(INITIAL_TASKS).catch(() => {});
+      if (session?.authToken && !session.authToken.startsWith('dev_mock_') && session.currentUser?.id) {
+        await StorageService.activateUser(Number(session.currentUser.id));
+        const [tasks, chatMessages, pendingRequests] = await Promise.all([
+          StorageService.loadLocalTasks(), StorageService.loadLocalChats(), StorageService.loadLocalRequests(),
+        ]);
+        set({ tasks, chatMessages, pendingRequests });
+        await NotificationService.reconcileScheduledReminders(tasks);
+        NotificationService.reconcileDueAlarms(tasks).catch(() => {});
+        get().uploadPendingChanges().catch(() => {});
       }
-
-      // Flush any queued offline delivery/alarm ACKs
-      NotificationService.flushPendingAcks().catch(() => {});
     } catch (e) {
       console.warn('initSession error:', e);
     }
@@ -425,6 +484,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   logout: () => {
     api.setToken(null);
+    pendingDownload = false;
+    pendingUpload = false;
+    retryPendingRejected = false;
     NotificationService.cancelAllNotifications().catch(() => {});
     StorageService.clearAllLocalData().catch(() => {});
     set({
@@ -434,7 +496,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       profileName: '',
       profilePhoto: null,
       tasks: INITIAL_TASKS,
-      currentScreen: 'PhoneEntry',
+      selectedPersonKey: null,
+      selectedFilter: 'All',
+      segmentIndex: 0,
+      currentScreen: 'Welcome',
+      isSyncing: false, syncError: null, chatMessages: INITIAL_CHAT_MESSAGES,
     });
   },
 
@@ -473,6 +539,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   // Dashboard & Task List
   segmentIndex: 0,
   selectedFilter: 'All',
+  selectedPersonKey: null,
+  setSelectedPersonKey: (key) => set({ selectedPersonKey: key }),
   setSegmentIndex: (index) => set({ segmentIndex: index }),
   setSelectedFilter: (filter) => set({ selectedFilter: filter }),
 
@@ -483,96 +551,91 @@ export const useAppStore = create<AppState>((set, get) => ({
     const targetTask = tasks.find((t) => t.id === taskId);
     if (targetTask && !targetTask.isCreatedByMe) {
       // Receiver opening the task flips read status to 'opened'
-      api.markTaskRead(taskId).catch(() => {});
+      StorageService.savePendingAck(taskId, 'opened').then(() => NotificationService.flushPendingAcks()).catch(console.warn);
       get().updateTaskDeliveryStatus(taskId, 'opened');
     }
     set({ activeTaskId: taskId, currentScreen: 'TaskDetail' });
   },
 
-  addTask: (newTaskData) =>
-    set((state) => {
-      const newId = `task-${Date.now()}`;
-      const newTask: TaskItem = {
-        ...newTaskData,
-        id: newId,
-        deliveryStatus: 'sent', // 1 tick
-      };
+  addTask: async (newTaskData, payload) => {
+    const generation = StorageService.getAccountGeneration();
+    const newId = newTaskData.id || `task-${Date.now()}`;
+    const newTask: TaskItem = { ...newTaskData, id: newId, deliveryStatus: 'sent' };
+    if (payload && get().authToken && !get().authToken?.startsWith('dev_mock_')) {
+      await StorageService.enqueueMutation({ id: `create:${newId}`, kind: 'createTask', entityId: newId,
+        payload: { ...payload, id: newId } }, newTask);
+    } else await StorageService.upsertLocalTask(newTask);
+    if (generation !== StorageService.getAccountGeneration()) return;
+    set((state) => ({ tasks: [newTask, ...state.tasks.filter((task) => task.id !== newId)],
+      activeTaskId: newId, currentScreen: 'TaskList', segmentIndex: newTask.isCreatedByMe ? 1 : 0,
+      selectedFilter: 'All', selectedPersonKey: null }));
+    NotificationService.scheduleTaskReminders(newTask).catch(() => {});
+    get().uploadPendingChanges().catch(() => {});
+  },
 
-      // Persist to local database & schedule alarms
-      StorageService.upsertLocalTask(newTask).catch(() => {});
-      NotificationService.scheduleTaskReminders(newTask).catch(() => {});
+  deleteTask: async (taskId) => {
+    const task = get().tasks.find((item) => item.id === taskId);
+    if (!task) return;
+    const mediaObjectIds = [task.attachmentObjectId, task.audioObjectId].filter(
+      (value): value is string => Boolean(value),
+    );
+    const token = get().authToken;
+    if (token && !token.startsWith('dev_mock_')) {
+      await api.deleteTask(taskId, mediaObjectIds);
+    }
+    await StorageService.removeLocalTask(taskId);
+    await NotificationService.cancelTaskReminders(taskId);
+    set((state) => ({
+      tasks: state.tasks.filter((item) => item.id !== taskId),
+      activeTaskId: state.activeTaskId === taskId ? null : state.activeTaskId,
+      currentScreen: state.activeTaskId === taskId ? 'TaskList' : state.currentScreen,
+    }));
+  },
 
-      return {
-        tasks: [newTask, ...state.tasks],
-        activeTaskId: newId,
-        currentScreen: 'TaskList',
-      };
-    }),
+  receiveAssignedTask: (task) => {
+    const generation = StorageService.getAccountGeneration();
+    StorageService.loadLocalTasks().then((tasks) => {
+      if (generation !== StorageService.getAccountGeneration()) return;
+      set({ tasks, incomingTaskToast: { visible: true, task } });
+    }).catch(console.warn);
+  },
 
-  receiveAssignedTask: (task) =>
-    set((state) => {
-      const existingIdx = state.tasks.findIndex((t) => t.id === task.id);
-      let updated: TaskItem[];
-      if (existingIdx >= 0) {
-        updated = [...state.tasks];
-        updated[existingIdx] = { ...updated[existingIdx], ...task };
-      } else {
-        updated = [task, ...state.tasks];
-      }
+  updateTaskStatus: (taskId, newStatus) => {
+    const generation = StorageService.getAccountGeneration();
+    const existing = get().tasks.find((task) => task.id === taskId);
+    if (!existing) return;
+    const statusMap: Partial<Record<TaskStatus, 'upcoming' | 'pending' | 'done_pending_confirmation' | 'completed' | 'cancelled'>> = {
+      Upcoming: 'upcoming', Pending: 'pending', 'Done, pending confirmation': 'done_pending_confirmation',
+      Completed: 'completed', Cancelled: 'cancelled',
+    };
+    const isDone = newStatus === 'Completed' || newStatus === 'Cancelled';
+    const task = { ...existing, status: newStatus, completedAt: isDone ? new Date().toISOString() : undefined };
+    const status = statusMap[newStatus];
+    const save = status && get().authToken && !get().authToken?.startsWith('dev_mock_')
+      ? StorageService.enqueueMutation({ id: `status:${taskId}:${Date.now()}:${Math.random()}`, kind: 'status',
+          entityId: taskId, payload: { status } }, task)
+      : StorageService.upsertLocalTask(task);
+    save.then(async () => {
+      if (generation !== StorageService.getAccountGeneration()) return;
+      const tasks = await StorageService.loadLocalTasks();
+      if (generation !== StorageService.getAccountGeneration()) return;
+      set({ tasks });
+      const current = tasks.find((item) => item.id === taskId);
+      if (!current || current.status !== 'Upcoming') NotificationService.cancelTaskReminders(taskId).catch(() => {});
+      else NotificationService.scheduleTaskReminders(current).catch(() => {});
+      get().uploadPendingChanges().catch(() => {});
+    }).catch((error) => {
+      if (generation === StorageService.getAccountGeneration()) set({ syncError: 'Could not save this change. Please try again.' });
+      console.warn(error);
+    });
+  },
 
-      // Persist to local database
-      StorageService.upsertLocalTask(task).catch(() => {});
-
-      return {
-        tasks: updated,
-        incomingTaskToast: { visible: true, task },
-      };
-    }),
-
-  updateTaskStatus: (taskId, newStatus) =>
-    set((state) => {
-      const isDone = newStatus === 'Completed' || newStatus === 'Cancelled';
-      const completedTimestamp = isDone ? new Date().toISOString() : undefined;
-
-      const updatedTasks = state.tasks.map((task) =>
-        task.id === taskId
-          ? {
-              ...task,
-              status: newStatus,
-              completedAt: isDone ? completedTimestamp : task.completedAt,
-            }
-          : task
-      );
-
-      // Cancel reminder alarms if task is completed or cancelled
-      if (isDone) {
-        NotificationService.cancelTaskReminders(taskId).catch(() => {});
-      }
-
-      // Persist updated list to local database
-      StorageService.saveLocalTasks(updatedTasks).catch(() => {});
-
-      return { tasks: updatedTasks };
-    }),
-
-  updateTaskDeliveryStatus: (taskId, newDeliveryStatus) =>
-    set((state) => {
-      const order: Record<string, number> = { sent: 1, delivered: 2, notified: 3, opened: 4 };
-      const updatedTasks = state.tasks.map((task) => {
-        if (task.id !== taskId) return task;
-        const current = task.deliveryStatus || 'sent';
-        if ((order[newDeliveryStatus] || 0) < (order[current] || 0)) {
-          return task; // strictly monotonic forward-only
-        }
-        return {
-          ...task,
-          deliveryStatus: newDeliveryStatus,
-        };
-      });
-
-      StorageService.saveLocalTasks(updatedTasks).catch(() => {});
-      return { tasks: updatedTasks };
-    }),
+  updateTaskDeliveryStatus: (taskId, newDeliveryStatus) => {
+    const generation = StorageService.getAccountGeneration();
+    StorageService.updateLocalTaskDelivery(taskId, newDeliveryStatus).then((tasks) => {
+      if (generation === StorageService.getAccountGeneration()) set({ tasks });
+    }).catch(console.warn);
+  },
 
   // Incoming Task Toast
   incomingTaskToast: { visible: false, task: null },
@@ -598,6 +661,18 @@ export const useAppStore = create<AppState>((set, get) => ({
         chatMessages: {
           ...state.chatMessages,
           [taskId]: [...existing, newMsg],
+        },
+      };
+    }),
+
+  receiveChatMessage: (taskId, message) =>
+    set((state) => {
+      const existing = state.chatMessages[taskId] || [];
+      if (existing.some((item) => item.id === message.id)) return state;
+      return {
+        chatMessages: {
+          ...state.chatMessages,
+          [taskId]: [...existing, message],
         },
       };
     }),
@@ -666,10 +741,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     },
   ],
 
+  respondToSyncedRequest: (requestId, action) => {
+    const request = get().pendingRequests.find((item) => item.id === requestId);
+    if (!request?.senderId) return;
+    const generation = StorageService.getAccountGeneration();
+    StorageService.enqueueMutation({ id: `contact:${requestId}:${Date.now()}`, kind: 'contact', entityId: requestId,
+      payload: { senderId: request.senderId, action } }).then(() => {
+      if (generation !== StorageService.getAccountGeneration()) return;
+      set((state) => ({ pendingRequests: state.pendingRequests.filter((item) => item.id !== requestId), showIncomingBanner: false }));
+      get().uploadPendingChanges().catch(() => {});
+    }).catch(() => set({ syncError: 'Could not save this response. Please try again.' }));
+  },
+
   approveRequest: (requestId: string) =>
     set((state) => {
       const targetReq = state.pendingRequests.find((r) => r.id === requestId);
       if (!targetReq) return state;
+      if (targetReq.senderId) { get().respondToSyncedRequest(requestId, 'accept'); return state; }
 
       // Add to active tasks assigned to me
       const newTask: TaskItem = {
@@ -677,8 +765,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         title: targetReq.taskTitle,
         assignerName: targetReq.senderName,
         assignerInitials: targetReq.senderInitials,
+        assignerPhone: targetReq.senderPhone,
         assigneeName: state.profileName || 'Me',
         assigneeInitials: 'SA',
+        assigneePhone: state.currentUser?.phoneNumber || state.phoneNumber || undefined,
         isCreatedByMe: false,
         dueDateText: targetReq.taskDueDate,
         note: targetReq.taskDetails,
@@ -705,17 +795,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       };
     }),
 
-  declineRequest: (requestId: string) =>
-    set((state) => ({
-      pendingRequests: state.pendingRequests.filter((r) => r.id !== requestId),
-      showIncomingBanner: false,
-    })),
-
-  blockRequest: (requestId: string) =>
-    set((state) => ({
-      pendingRequests: state.pendingRequests.filter((r) => r.id !== requestId),
-      showIncomingBanner: false,
-    })),
+  declineRequest: (requestId) => {
+    if (get().pendingRequests.find((item) => item.id === requestId)?.senderId) get().respondToSyncedRequest(requestId, 'decline');
+    else set((state) => ({ pendingRequests: state.pendingRequests.filter((item) => item.id !== requestId), showIncomingBanner: false }));
+  },
+  blockRequest: (requestId) => {
+    if (get().pendingRequests.find((item) => item.id === requestId)?.senderId) get().respondToSyncedRequest(requestId, 'block');
+    else set((state) => ({ pendingRequests: state.pendingRequests.filter((item) => item.id !== requestId), showIncomingBanner: false }));
+  },
 
   // Banners & Modals
   showIncomingBanner: true,
@@ -742,3 +829,69 @@ export const useAppStore = create<AppState>((set, get) => ({
         state.webInviteState === 'task-waiting' ? 'link-expired' : 'task-waiting',
     })),
 }));
+
+
+/** One account-scoped worker serializes outgoing writes and incoming downloads.
+ * A push arriving during upload queues a download for the next pass. */
+async function requestSync(download: boolean, retryRejected: boolean): Promise<void> {
+  const { currentUser, authToken } = useAppStore.getState();
+  if (!currentUser || !authToken || authToken.startsWith('dev_mock_') || !StorageService.isActiveUser(currentUser.id)) return;
+  const generation = StorageService.getAccountGeneration();
+  const isCurrent = () => useAppStore.getState().authToken === authToken && StorageService.isActiveUser(currentUser.id)
+    && generation === StorageService.getAccountGeneration();
+  if (syncInFlight) {
+    const sameOwner = syncOwnerToken === authToken && syncOwnerGeneration === generation;
+    if (sameOwner) {
+      pendingUpload = true;
+      pendingDownload ||= download;
+      retryPendingRejected ||= retryRejected;
+    }
+    await syncInFlight;
+    if (!sameOwner && isCurrent()) await requestSync(download, retryRejected);
+    return;
+  }
+  pendingDownload = download;
+  pendingUpload = true;
+  retryPendingRejected = retryRejected;
+  syncOwnerToken = authToken;
+  syncOwnerGeneration = generation;
+  useAppStore.setState({ isSyncing: true, syncError: null });
+  const work = (async () => {
+    try {
+      while (pendingUpload && isCurrent()) {
+        const fetchChanges = pendingDownload, retry = retryPendingRejected;
+        pendingUpload = false;
+        pendingDownload = false;
+        retryPendingRejected = false;
+        try {
+          let uploadFailed = false;
+          try { uploadFailed = await flushPendingMutations(isCurrent, retry); }
+          catch (error) { uploadFailed = true; console.warn('[Sync] Pending changes retained for retry:', error); }
+          if (!isCurrent()) return;
+          await NotificationService.flushPendingAcks();
+          if (!isCurrent()) return;
+          if (fetchChanges) {
+            await syncUserData(currentUser, isCurrent, (data) => { if (isCurrent()) useAppStore.setState(data); });
+          }
+          if (!isCurrent()) return;
+          useAppStore.setState({ syncError: uploadFailed ? 'Some changes are waiting to send. Pull down to retry.' : null });
+          await NotificationService.reconcileScheduledReminders(useAppStore.getState().tasks);
+          if (isCurrent()) await NotificationService.flushPendingAcks();
+        } catch (error) {
+          if (isCurrent()) {
+            useAppStore.setState({ syncError: fetchChanges ? 'Could not refresh. Your saved reminders are still available.'
+              : 'Some changes are waiting to send. Pull down to retry.' });
+            console.warn('[Sync] Pass failed; saved data and pending writes retained:', error);
+          }
+          // Only a separate request already queued during this pass is attempted next.
+          // A failed pass is never automatically requeued into an endless retry loop.
+        }
+      }
+    } finally {
+      if (isCurrent()) useAppStore.setState({ isSyncing: false });
+    }
+  })();
+  syncInFlight = work;
+  await work;
+  if (syncInFlight === work) syncInFlight = null;
+}

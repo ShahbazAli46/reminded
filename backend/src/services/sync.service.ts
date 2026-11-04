@@ -1,34 +1,16 @@
-import { TaskModel } from '../models/task.model.js';
-import { CommentModel } from '../models/comment.model.js';
-import { ContactModel } from '../models/contact.model.js';
+import { SyncModel } from '../models/sync.model.js';
 
 export class SyncService {
-  /**
-   * Ultra-fast delta sync returning all modified entities since a given timestamp
-   */
-  static async getDelta(params: {
-    userId: number;
-    userPhone: string;
-    since?: string | null;
-  }): Promise<{
-    serverTimestamp: string;
-    tasks: any[];
-    comments: any[];
-    pendingRequests: any[];
-  }> {
-    const sinceDate = params.since ? new Date(params.since) : new Date(0);
-
-    const [tasks, comments, pendingRequests] = await Promise.all([
-      TaskModel.findDeltaTasks(params.userId, params.userPhone, sinceDate),
-      CommentModel.findDeltaComments(params.userId, params.userPhone, sinceDate),
-      ContactModel.getPendingRequests(params.userId),
-    ]);
-
-    return {
-      serverTimestamp: new Date().toISOString(),
-      tasks,
-      comments,
-      pendingRequests,
-    };
+  static async getDelta(params: { userId: number; cursor?: unknown; limit?: unknown }) {
+    const cursor = params.cursor === undefined ? '0' : params.cursor;
+    if (typeof cursor !== 'string' || !/^(0|[1-9]\d{0,19})$/.test(cursor) || BigInt(cursor) > 18446744073709551615n) {
+      throw Object.assign(new Error('cursor must be an unsigned decimal string'), { statusCode: 400 });
+    }
+    const limit = params.limit === undefined ? 100 : Number(params.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200 ||
+      (params.limit !== undefined && (typeof params.limit !== 'string' || !/^\d+$/.test(params.limit)))) {
+      throw Object.assign(new Error('limit must be an integer between 1 and 200'), { statusCode: 400 });
+    }
+    return SyncModel.getPage(params.userId, cursor, limit);
   }
 }

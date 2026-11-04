@@ -40,3 +40,7 @@ logs/
 
 # Agent IDE internals
 .agents/
+
+# Local package scratch files and generated previews
+.bun-temp/
+output/

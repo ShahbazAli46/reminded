@@ -29,7 +29,7 @@ export const SplashScreen: React.FC = () => {
         if (authToken) {
           navigateTo('TaskList');
         } else {
-          navigateTo('PhoneEntry');
+          navigateTo('Welcome');
         }
       }, 1500);
     };
@@ -85,8 +85,8 @@ export const SplashScreen: React.FC = () => {
   return (
     <SafeAreaView style={[styles.container, isOffline ? styles.bgOffline : styles.bgDefault]}>
       {!isOffline ? (
-        // DEFAULT SPLASH STATE (Image 1-splash.png) - Tapping proceeds to Phone Entry
-        <TouchableWithoutFeedback onPress={() => navigateTo(authToken ? 'TaskList' : 'PhoneEntry')}>
+        // Resume an existing session or open the welcome walkthrough.
+        <TouchableWithoutFeedback onPress={() => navigateTo(authToken ? 'TaskList' : 'Welcome')}>
           <View style={styles.centerContent}>
             <View style={styles.logoBadgeWhite}>
               <Ionicons name="notifications" size={32} color={colors.primary} />

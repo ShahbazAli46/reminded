@@ -15,7 +15,9 @@ import {
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppStore } from '../store/useAppStore';
-import { colors, typography, spacing, radius, shadows } from '../theme/tokens';
+import { typography, spacing, shadows } from '../theme/tokens';
+import { useTheme } from '../theme/useTheme';
+import { AuthHeader } from '../components/onboarding/AuthScreenLayout';
 import { Avatar } from '../components/common/Avatar';
 import { TextInput } from '../components/common/TextInput';
 import { Button } from '../components/common/Button';
@@ -23,6 +25,8 @@ import { PhotoPickerModal } from '../components/common/PhotoPickerModal';
 import { getInitials } from '../utils/initials';
 
 export const ProfileSetupScreen: React.FC = () => {
+  const { colors } = useTheme();
+  const styles = createStyles(colors);
   const { profileName, profilePhoto, setProfilePhoto, saveProfile, isLoadingAuth, navigateTo } =
     useAppStore();
   const [name, setName] = useState(profileName || 'Shahbaz Ali');
@@ -84,15 +88,16 @@ export const ProfileSetupScreen: React.FC = () => {
 
   return (
     <SafeAreaView style={styles.container}>
+      <AuthHeader onBack={() => navigateTo('OtpVerification')} />
       <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
         <KeyboardAvoidingView
           style={styles.innerContainer}
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
           <View style={styles.content}>
-            <Text style={styles.title}>Set up your profile</Text>
+            <Text style={styles.title}>Make it yours</Text>
             <Text style={styles.subtitle}>
-              This is what the people you remind will see.
+              Help people recognize your reminders.
             </Text>
 
             {/* Avatar with Camera badge & real photo picker */}
@@ -101,7 +106,7 @@ export const ProfileSetupScreen: React.FC = () => {
                 <Avatar
                   initials={isNameValid ? currentInitials : ''}
                   source={photoUri ? { uri: photoUri } : undefined}
-                  size={104}
+                  size={80}
                   showCameraBadge
                   onPress={() => setShowPhotoModal(true)}
                   accessibilityLabel="Change profile photo"
@@ -165,15 +170,15 @@ export const ProfileSetupScreen: React.FC = () => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (colors: ReturnType<typeof useTheme>['colors']) => StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.bgScreen,
+    backgroundColor: colors.welcome.background,
     paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0,
   },
   innerContainer: {
     flex: 1,
-    paddingHorizontal: spacing.xxl,
+    paddingHorizontal: 26,
     paddingTop: spacing.xxl,
     paddingBottom: spacing.xl,
     justifyContent: 'space-between',
@@ -182,8 +187,10 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   title: {
-    ...typography.h1,
-    fontSize: 28,
+    fontFamily: 'Roboto_500Medium',
+    fontSize: 22,
+    lineHeight: 30,
+    letterSpacing: -.55,
     color: colors.textPrimary,
     marginBottom: spacing.xs,
   },
@@ -198,7 +205,7 @@ const styles = StyleSheet.create({
   },
   avatarContainerShadow: {
     ...shadows.card,
-    borderRadius: 52,
+    borderRadius: 40,
   },
   photoHintButton: {
     marginTop: spacing.sm,
@@ -223,5 +230,6 @@ const styles = StyleSheet.create({
   },
   continueButton: {
     width: '100%',
+    borderRadius: 12,
   },
 });

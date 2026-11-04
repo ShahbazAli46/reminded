@@ -12,7 +12,8 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COUNTRIES, Country } from '../../utils/countries';
-import { colors, typography, radius, spacing } from '../../theme/tokens';
+import { typography, radius, spacing } from '../../theme/tokens';
+import { useTheme } from '../../theme/useTheme';
 
 interface CountryPickerModalProps {
   visible: boolean;
@@ -27,6 +28,8 @@ export const CountryPickerModal: React.FC<CountryPickerModalProps> = ({
   onSelect,
   onClose,
 }) => {
+  const { colors } = useTheme();
+  const styles = createStyles(colors);
   const [searchQuery, setSearchQuery] = useState('');
 
   const filteredCountries = COUNTRIES.filter((c) => {
@@ -122,17 +125,17 @@ export const CountryPickerModal: React.FC<CountryPickerModalProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (colors: ReturnType<typeof useTheme>['colors']) => StyleSheet.create({
   overlay: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.45)',
     justifyContent: 'flex-end',
   },
   sheetContainer: {
-    backgroundColor: colors.bgScreen,
+    backgroundColor: colors.welcome.background,
     borderTopLeftRadius: radius.lg,
     borderTopRightRadius: radius.lg,
-    maxHeight: '80%',
+    height: '75%',
     paddingBottom: spacing.lg,
   },
   header: {

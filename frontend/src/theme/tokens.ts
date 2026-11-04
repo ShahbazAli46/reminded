@@ -10,6 +10,12 @@ export const lightColors = {
   primaryDisabled: '#AEC7E3',
   primaryTextOnDark: '#FFFFFF',
 
+  welcome: {
+    background: '#F7F8FA', surface: '#FFFFFF', accent: '#3A6EA5', tint: '#EAF1F9',
+    border: '#E3E6EA', muted: '#6B7280', success: '#297952', successTint: '#E9F5EE',
+    progress: '#438BE8', progressFill: '#1E57AC', appleBackground: '#191B1E', appleText: '#FFFFFF',
+  },
+
   // Backgrounds & Surfaces
   bgScreen: '#F7F8FA',
   bgSurface: '#FFFFFF',
@@ -90,6 +96,12 @@ export const darkColors = {
   primaryPressed: '#3D76B0',
   primaryDisabled: '#2A3F55',
   primaryTextOnDark: '#FFFFFF',
+
+  welcome: {
+    background: '#121B27', surface: '#1B2736', accent: '#8CBCF0', tint: '#223850',
+    border: '#304054', muted: '#A0AFC2', success: '#86CEA6', successTint: '#243E35',
+    progress: '#57A8FF', progressFill: '#C2E2FF', appleBackground: '#F1F5F9', appleText: '#151B25',
+  },
 
   // Backgrounds & Surfaces (OLED Dark)
   bgScreen: '#0F141C',

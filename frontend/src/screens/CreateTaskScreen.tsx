@@ -24,6 +24,7 @@ import { Button } from '../components/common/Button';
 import { Avatar } from '../components/common/Avatar';
 import { ContactPickerSheet } from './ContactPickerSheet';
 import { DateTimePickerModal } from '../components/common/DateTimePickerModal';
+import { RepeatPickerModal, RepeatPattern } from '../components/common/RepeatPickerModal';
 import { PhotoPickerModal } from '../components/common/PhotoPickerModal';
 import {
   DocumentScannerModal,
@@ -36,10 +37,25 @@ import {
 import { getInitials } from '../utils/initials';
 import { CryptoService } from '../services/cryptoService';
 import { api } from '../services/apiClient';
+import { encryptAndUploadMedia, type EncryptedMediaReference } from '../services/encryptedMediaService';
 
 interface CreateTaskScreenProps {
   onBack?: () => void;
 }
+
+const getInitialScheduledDate = () => {
+  const next = new Date();
+  next.setSeconds(0, 0);
+  next.setMinutes(next.getMinutes() + 15);
+  return next;
+};
+
+const formatInitialSchedule = (date: Date) => {
+  const hours = date.getHours();
+  const hour12 = hours % 12 || 12;
+  const ampm = hours >= 12 ? 'PM' : 'AM';
+  return `Today · ${hour12}:${date.getMinutes().toString().padStart(2, '0')} ${ampm}`;
+};
 
 export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) => {
   const {
@@ -58,6 +74,8 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
   const [selectedRemindBefore, setSelectedRemindBefore] = useState<string[]>(['15 min', '5 min']);
   const [showContactSheet, setShowContactSheet] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
+  const [showRepeatPicker, setShowRepeatPicker] = useState(false);
+  const [repeatPattern, setRepeatPattern] = useState<RepeatPattern>('none');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Photo & Scanner state
@@ -70,12 +88,8 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
   const [audioNote, setAudioNote] = useState<AudioNoteData | null>(null);
 
   // Date & Time selection state
-  const [formattedDueText, setFormattedDueText] = useState('Today · 5:00 PM');
-  const [scheduledDate, setScheduledDate] = useState<Date>(() => {
-    const d = new Date();
-    d.setHours(17, 0, 0, 0);
-    return d;
-  });
+  const [scheduledDate, setScheduledDate] = useState<Date>(getInitialScheduledDate);
+  const [formattedDueText, setFormattedDueText] = useState(() => formatInitialSchedule(scheduledDate));
 
   // Assignee registration status
   const [isRecipientRegistered, setIsRecipientRegistered] = useState<boolean | null>(null);
@@ -92,6 +106,13 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
 
   useEffect(() => {
     let isMounted = true;
+    if (selectedContact?.id === '__self__') {
+      setIsRecipientRegistered(true);
+      setRecipientPublicKey(currentUser?.publicKey || null);
+      return () => {
+        isMounted = false;
+      };
+    }
     if (selectedContact?.phone) {
       setIsRecipientRegistered(null);
       api
@@ -169,6 +190,7 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
   const handleCreate = async () => {
     if (!title.trim() || !selectedContact) return;
     setIsSubmitting(true);
+    const isSelfAssigned = selectedContact.id === '__self__';
 
     try {
       const taskId = `task_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -178,59 +200,94 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
 
       // 2. Encrypt payload with task key (Zero-Knowledge E2EE)
       const taskKey = CryptoService.generateTaskKey();
+      const identity = await CryptoService.getOrCreateIdentityKeypair();
+      const recipientKey = isSelfAssigned ? identity.publicKey : recipientPublicKey;
+
+      // Encrypt attachments locally and upload only ciphertext to private R2.
+      // The task ID is supplied when available; during creation the authenticated
+      // user may reserve an opaque object before the task row exists.
+      let attachment: (EncryptedMediaReference & { fileName: string; mode: string }) | null = null;
+      let audioAttachment: (EncryptedMediaReference & { durationText: string }) | null = null;
+      if (attachedPhoto) {
+        const uploaded = await encryptAndUploadMedia(undefined, attachedPhoto.uri, taskKey);
+        attachment = { ...uploaded, fileName: attachedPhoto.fileName, mode: attachedPhoto.mode };
+      }
+      if (audioNote) {
+        const uploaded = await encryptAndUploadMedia(undefined, audioNote.uri, taskKey);
+        audioAttachment = { ...uploaded, durationText: audioNote.durationText };
+      }
+
       const encPayload = await CryptoService.encryptText(
-        JSON.stringify({ title: title.trim(), details: details.trim() || '' }),
+        JSON.stringify({
+          title: title.trim(),
+          details: details.trim() || '',
+          attachment,
+          audioAttachment,
+        }),
         taskKey
       );
+      const creatorTaskKey = await CryptoService.wrapTaskKey(taskKey, identity.publicKey, taskId);
+      const assigneeTaskKey = recipientKey && /^[a-fA-F0-9]{64}$/.test(recipientKey)
+        ? await CryptoService.wrapTaskKey(taskKey, recipientKey, taskId)
+        : null;
 
-      // 3. Post to backend API
+      // 3. Prepare the server payload for the durable upload queue
       const apiPriority = priority.toLowerCase() as 'low' | 'medium' | 'high';
-      api.createTask({
+      const serverPayload: Parameters<typeof api.createTask>[0] = {
         id: taskId,
-        title: title.trim(),
-        note: details.trim() || undefined,
-        attachmentName: attachedPhoto ? attachedPhoto.fileName : undefined,
-        audioNoteDuration: audioNote ? audioNote.durationText : undefined,
         assigneePhone: selectedContact.phone,
         assigneeName: selectedContact.name,
-        encryptedTaskKeyForCreator: CryptoService.toHex(taskKey),
+        encryptedTaskKeyForCreator: creatorTaskKey,
+        encryptedTaskKeyForAssignee: assigneeTaskKey,
         encryptedPayload: encPayload.ciphertext,
         payloadIv: encPayload.iv,
         priority: apiPriority,
         dueAt: dueTimestamp.toISOString(),
         dueDateText: formattedDueText,
         remindBefore: selectedRemindBefore,
-      }).catch((err) => {
-        console.warn('API task creation background sync note:', err.message);
-      });
+        repeatPattern,
+        mediaObjectIds: [attachment?.objectId, audioAttachment?.objectId].filter(
+          (value): value is string => Boolean(value),
+        ),
+      };
 
-      // 4. Add to local store immediately (offline-first)
-      addTask({
+      // 4. Commit locally with the upload job before leaving the form
+      await addTask({
+        id: taskId,
         title: title.trim(),
         assignerName: (currentUser?.name || profileName).split(' ')[0],
         assignerInitials: getInitials(currentUser?.name || profileName),
         assigneeName: selectedContact.name,
         assigneeInitials: selectedContact.initials,
+        assigneePhone: selectedContact.phone,
+        assignerPhone: currentUser?.phoneNumber,
         isCreatedByMe: true,
         dueDateText: formattedDueText,
         dueAt: dueTimestamp.toISOString(),
         remindBefore: selectedRemindBefore,
+        repeatPattern,
         note: details.trim() || undefined,
         status: 'Upcoming',
         priority,
         attachmentName: attachedPhoto ? attachedPhoto.fileName : undefined,
+        attachmentObjectId: attachment?.objectId,
+        attachmentIv: attachment?.iv,
         audioNoteDuration: audioNote ? audioNote.durationText : undefined,
         audioNoteUri: audioNote ? audioNote.uri : undefined,
-      });
+        audioObjectId: audioAttachment?.objectId,
+        audioIv: audioAttachment?.iv,
+      }, isSelfAssigned ? undefined : serverPayload);
+
+      // Keep the usable task key only in the device's secure storage.
+      await CryptoService.saveTaskKey(taskId, taskKey);
 
       setSelectedContact(null);
       setIsSubmitting(false);
       handleGoBack();
     } catch (err) {
       console.error('Task creation error:', err);
-      setSelectedContact(null);
       setIsSubmitting(false);
-      handleGoBack();
+      Alert.alert('Could not save reminder', 'Please try again. Your reminder details are still here.');
     }
   };
 
@@ -239,6 +296,14 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
     selectedContact !== null &&
     Boolean(formattedDueText) &&
     !isSubmitting;
+
+  const repeatLabel = repeatPattern === 'none'
+    ? 'Doesn’t repeat'
+    : repeatPattern === 'daily'
+      ? 'Every day'
+      : repeatPattern === 'weekly'
+        ? 'Every week'
+        : 'Every month';
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.bgScreen }]}>
@@ -354,6 +419,32 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
             <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
           </TouchableOpacity>
 
+          {/* Repeat Field */}
+          <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Repeat</Text>
+          <TouchableOpacity
+            style={[
+              styles.pickerBox,
+              { backgroundColor: colors.bgInput, borderColor: colors.borderDefault },
+            ]}
+            onPress={() => setShowRepeatPicker(true)}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={`Repeat, ${repeatLabel}`}
+          >
+            <View style={styles.placeholderRow}>
+              <Ionicons
+                name="repeat-outline"
+                size={18}
+                color={colors.primary}
+                style={styles.pickerIcon}
+              />
+              <Text style={[styles.pickerValueText, { color: colors.textPrimary }]}>
+                {repeatLabel}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+          </TouchableOpacity>
+
           {/* Priority Pill Group */}
           <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Priority</Text>
           <View style={[styles.priorityContainer, { backgroundColor: colors.bgSubtle }]}>
@@ -417,7 +508,7 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
                       style={{ marginRight: 4 }}
                     />
                     <Text style={[styles.photoSubtext, { color: colors.primary }]}>
-                      {attachedPhoto.mode === 'scanned' ? 'CamScanner Clean' : 'Original Photo'}
+                      {attachedPhoto.mode === 'scanned' ? 'Enhanced Scan' : 'Original Photo'}
                     </Text>
                   </View>
                 </View>
@@ -527,10 +618,21 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
           visible={showDatePicker}
           onClose={() => setShowDatePicker(false)}
           onApply={(scheduleText, exactDate) => {
+            if (exactDate.getTime() <= Date.now()) {
+              Alert.alert('Choose a future time', 'Please choose a date and time later than now.');
+              return;
+            }
             setFormattedDueText(scheduleText);
             setScheduledDate(exactDate);
           }}
           initialDate={scheduledDate}
+        />
+
+        <RepeatPickerModal
+          visible={showRepeatPicker}
+          value={repeatPattern}
+          onClose={() => setShowRepeatPicker(false)}
+          onSelect={setRepeatPattern}
         />
 
         {/* Photo Picker Modal (Camera vs Library) */}
