@@ -2,6 +2,7 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { TaskService } from '../services/task.service.js';
 import { CommentService } from '../services/comment.service.js';
+import { taskScheduleSchema } from '../validation/taskSchedule.js';
 
 const createTaskSchema = z.object({
   id: z.string().optional(),
@@ -14,12 +15,10 @@ const createTaskSchema = z.object({
   priority: z
     .enum(['low', 'medium', 'high', 'urgent', 'Low', 'Medium', 'High', 'Urgent'])
     .optional(),
-  dueAt: z.string().optional(),
   dueDateText: z.string().optional(),
-  remindBefore: z.array(z.string()).optional(),
   repeatPattern: z.enum(['none', 'daily', 'weekly', 'monthly']).optional(),
   mediaObjectIds: z.array(z.string().uuid()).max(10).optional(),
-});
+}).merge(taskScheduleSchema);
 
 const updateStatusSchema = z.object({
   status: z.enum(['upcoming', 'pending', 'done_pending_confirmation', 'completed', 'cancelled']),
@@ -30,7 +29,7 @@ const updateStatusSchema = z.object({
 const updateFieldsSchema = z.object({
   encryptedPayload: z.string().optional(),
   payloadIv: z.string().optional(),
-  dueAt: z.string().optional(),
+  dueAt: taskScheduleSchema.shape.dueAt,
   priority: z.enum(['low', 'medium', 'high', 'urgent']).optional(),
   systemMessageCiphertext: z.string().optional(),
   systemMessageIv: z.string().optional(),
@@ -72,9 +71,6 @@ export class TaskController {
       let dueAtDate: Date;
       if (parsed.dueAt) {
         dueAtDate = new Date(parsed.dueAt);
-        if (isNaN(dueAtDate.getTime())) {
-          dueAtDate = new Date(Date.now() + 24 * 60 * 60 * 1000);
-        }
       } else {
         dueAtDate = new Date(Date.now() + 24 * 60 * 60 * 1000);
       }

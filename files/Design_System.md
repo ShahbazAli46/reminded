@@ -1,5 +1,36 @@
 # Visual Design System
 
+## Simplified Home controls — November 13, 2026
+
+- Keep For me / From me and Month / Day on Home. Remove the horizontal status tabs and the primary List tab.
+- Search and one filter button open the same scrollable filter sheet; Search focuses the reminder-search input. Keep status (All statuses / Overdue / Upcoming / Completed), person selection, and reminder/people search inside the sheet, with immediate updates, Reset, and Done.
+- Today remains a calendar shortcut. The filter button shows the number of active status/person/search filters.
+- One overdue notice opens matching overdue reminders across dates. Status choices also open results across dates. “All reminders” inside the sheet opens the existing grouped list, preserving person/search filters and resetting status. Month / Day returns to calendar browsing.
+- These controls supersede the earlier Month / Day / List and date/status tab guidance below. Calendar counts still respect active filters; calendar navigation and filtering do not download data.
+
+---
+
+## Interval reminder dates — November 13, 2026
+
+- Create Reminder offers the existing quick pre-reminders and an optional interval mode for multiple alerts before one due date.
+- Use “Remind every … days” with a numeric input and labeled minus/plus controls. Explicitly generate the schedule and show the actual dates and local times before saving.
+- Each row shows a relative label such as “10 days before the due date.” Earlier/later controls move a row one local calendar day and stop at its neighboring dates. Disable unavailable adjustments; never reorder or overlap dates silently.
+- The final row is the task's due time and stays fixed. Always include it once, including when the interval does not divide the remaining days evenly.
+- Regenerating manually adjusted dates requires confirmation. Changes to the task date must invalidate the old generated schedule so it cannot be submitted accidentally.
+- Explain invalid intervals, elapsed dates, and the limit of 30 alerts per task inline. Preserve theme tokens and accessible tap targets. These are multiple alerts for a single task, so calendar counts remain one task.
+
+---
+
+## Calendar views — November 13, 2026
+
+- Reminders opens in Month view, with a Month / Day / List selector. Keep For me / From me and the existing status, person, and text filters across views.
+- Month shows a local-calendar grid with one reminder count per date, based on each reminder's due timestamp. Multiple notification offsets do not add to that count. Selecting a date opens Day view.
+- Provide previous/next date navigation and a Today shortcut. Day lists the selected date's reminders chronologically with visible local times and existing detail/completion actions.
+- Counts and day entries use the same filtered reminders. Preserve access to reminders without a valid timestamp through an explicit undated section; never infer a date from display text.
+- Follow existing steel-blue tokens, Roboto typography, light/dark themes, and accessible controls. Calendar navigation reads local state; incoming downloads still require the established sync triggers.
+
+---
+
 ## Welcome and phone sign-in update — October 18, 2026
 
 The approved `output/previews/animated-login.html` is implemented natively in `WelcomeScreen.tsx`:

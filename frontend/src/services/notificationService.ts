@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { api } from './apiClient';
 import { StorageService } from './storageService';
 import type { TaskItem } from '../components/tasks/TaskRowCard';
+import { readableReminderOffset, uniqueReminderOffsets } from '../utils/intervalReminders';
 
 let _notificationsEnabled = true;
 let _notificationListener: Notifications.Subscription | null = null;
@@ -63,22 +64,6 @@ export function formatLocalDueDate(dueAtInput: string | Date | undefined, fallba
 
   const dayName = d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
   return `${dayName} · ${timeStr}`;
-}
-
-/**
- * Helper: Converts offset strings like "15 min", "5 min", "1 hour" into milliseconds
- */
-function parseOffsetToMilliseconds(offsetStr: string): number {
-  const clean = offsetStr.toLowerCase().trim();
-  const match = clean.match(/^(\d+)\s*(m|min|minute|minutes|h|hr|hour|hours|d|day|days)?/);
-  if (!match) return 15 * 60 * 1000;
-
-  const val = parseInt(match[1], 10);
-  const unit = match[2] || 'm';
-
-  if (unit.startsWith('h')) return val * 60 * 60 * 1000;
-  if (unit.startsWith('d')) return val * 24 * 60 * 60 * 1000;
-  return val * 60 * 1000;
 }
 
 function getRepeatTrigger(
@@ -314,9 +299,9 @@ export const NotificationService = {
 
       // 4. Schedule Pre-Reminder Offsets (e.g., 15 min, 5 min before)
       const offsets = customRemindBefore || task.remindBefore || ['15 min', '5 min'];
-      for (const offsetStr of offsets) {
+      for (const offsetMs of uniqueReminderOffsets(offsets)) {
         if (generation !== StorageService.getAccountGeneration()) return [];
-        const offsetMs = parseOffsetToMilliseconds(offsetStr);
+        const offsetStr = readableReminderOffset(offsetMs);
         const triggerTime = dueTimestamp - offsetMs;
 
         if (triggerTime > now) {

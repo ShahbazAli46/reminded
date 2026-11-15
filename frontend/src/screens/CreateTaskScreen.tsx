@@ -38,6 +38,8 @@ import { getInitials } from '../utils/initials';
 import { CryptoService } from '../services/cryptoService';
 import { api } from '../services/apiClient';
 import { encryptAndUploadMedia, type EncryptedMediaReference } from '../services/encryptedMediaService';
+import { IntervalReminderEditor, type IntervalReminderDraft } from '../components/common/IntervalReminderEditor';
+import { intervalReminderOffsets } from '../utils/intervalReminders';
 
 interface CreateTaskScreenProps {
   onBack?: () => void;
@@ -72,6 +74,8 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
   const [details, setDetails] = useState('');
   const [priority, setPriority] = useState<PriorityLevel>('Medium');
   const [selectedRemindBefore, setSelectedRemindBefore] = useState<string[]>(['15 min', '5 min']);
+  const [reminderMode, setReminderMode] = useState<'quick' | 'interval'>('quick');
+  const [intervalDraft, setIntervalDraft] = useState<IntervalReminderDraft | null>(null);
   const [showContactSheet, setShowContactSheet] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [showRepeatPicker, setShowRepeatPicker] = useState(false);
@@ -188,7 +192,20 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
   };
 
   const handleCreate = async () => {
-    if (!title.trim() || !selectedContact) return;
+    if (!title.trim() || !selectedContact || isSubmitting) return;
+    let reminderOffsets = selectedRemindBefore;
+    try {
+      if (!Number.isFinite(scheduledDate.getTime()) || scheduledDate.getTime() <= Date.now()) throw new Error('Choose a future due date and time.');
+      if (reminderMode === 'interval') {
+        if (!intervalDraft || intervalDraft.dueAt !== scheduledDate.getTime()) {
+          throw new Error('Generate reminder dates for the selected due date before saving.');
+        }
+        reminderOffsets = intervalReminderOffsets(intervalDraft.dates, scheduledDate);
+      }
+    } catch (error) {
+      Alert.alert('Check reminder dates', (error as Error).message);
+      return;
+    }
     setIsSubmitting(true);
     const isSelfAssigned = selectedContact.id === '__self__';
 
@@ -244,7 +261,7 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
         priority: apiPriority,
         dueAt: dueTimestamp.toISOString(),
         dueDateText: formattedDueText,
-        remindBefore: selectedRemindBefore,
+        remindBefore: reminderOffsets,
         repeatPattern,
         mediaObjectIds: [attachment?.objectId, audioAttachment?.objectId].filter(
           (value): value is string => Boolean(value),
@@ -264,7 +281,7 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
         isCreatedByMe: true,
         dueDateText: formattedDueText,
         dueAt: dueTimestamp.toISOString(),
-        remindBefore: selectedRemindBefore,
+        remindBefore: reminderOffsets,
         repeatPattern,
         note: details.trim() || undefined,
         status: 'Upcoming',
@@ -419,8 +436,62 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
             <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
           </TouchableOpacity>
 
+          <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Reminder schedule</Text>
+          <Text style={[styles.scheduleHelp, { color: colors.textSecondary }]}>Choose Multiple days to create and adjust several reminder dates before this task is due.</Text>
+          <View style={styles.chipGroupRow}>
+            {(['quick', 'interval'] as const).map((mode) => <TouchableOpacity key={mode}
+              onPress={() => { setReminderMode(mode); if (mode === 'quick') setIntervalDraft(null); }}
+              accessibilityRole="radio" accessibilityState={{ checked: reminderMode === mode }}
+              style={[styles.scheduleMode, { borderColor: reminderMode === mode ? colors.primary : colors.borderDefault, backgroundColor: reminderMode === mode ? colors.primaryLight : colors.bgCard }]}>
+              <Text style={{ color: reminderMode === mode ? colors.primary : colors.textSecondary }}>{mode === 'quick' ? 'Before due time' : 'Multiple days'}</Text>
+            </TouchableOpacity>)}
+          </View>
+          {reminderMode === 'interval' ? <IntervalReminderEditor due={scheduledDate} onChange={setIntervalDraft} /> : <>
+          <Text style={[styles.scheduleHelp, { color: colors.textSecondary }]}>A reminder at the due time is included. Add early alerts:</Text>
+          <View style={styles.chipGroupRow}>
+            {['15 min', '10 min', '5 min'].map((option) => {
+              const isSelected = selectedRemindBefore.includes(option);
+              return (
+                <TouchableOpacity
+                  key={option}
+                  onPress={() => toggleRemindBefore(option)}
+                  style={[
+                    styles.remindChip,
+                    isSelected
+                      ? [styles.remindChipSelected, { backgroundColor: colors.primaryLight, borderColor: colors.primary }]
+                      : [styles.remindChipDefault, { backgroundColor: colors.bgCard, borderColor: colors.borderDefault }],
+                  ]}
+                  activeOpacity={0.8}
+                  accessibilityRole="checkbox"
+                  accessibilityLabel={`Remind ${option} before`}
+                  accessibilityState={{ checked: isSelected }}
+                >
+                  {isSelected && (
+                    <Ionicons
+                      name="checkmark"
+                      size={14}
+                      color={colors.primary}
+                      style={styles.remindChipCheck}
+                    />
+                  )}
+                  <Text
+                    style={[
+                      styles.remindChipText,
+                      isSelected
+                        ? [styles.remindChipTextSelected, { color: colors.primary }]
+                        : [styles.remindChipTextDefault, { color: colors.textSecondary }],
+                    ]}
+                  >
+                    {option}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          </>}
+
           {/* Repeat Field */}
-          <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Repeat</Text>
+          <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Repeat task</Text>
           <TouchableOpacity
             style={[
               styles.pickerBox,
@@ -553,48 +624,6 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
             onRemoveAudio={() => setAudioNote(null)}
           />
 
-          {/* Remind me before Multi-select */}
-          <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Remind me before</Text>
-          <View style={styles.chipGroupRow}>
-            {['15 min', '10 min', '5 min'].map((option) => {
-              const isSelected = selectedRemindBefore.includes(option);
-              return (
-                <TouchableOpacity
-                  key={option}
-                  onPress={() => toggleRemindBefore(option)}
-                  style={[
-                    styles.remindChip,
-                    isSelected
-                      ? [styles.remindChipSelected, { backgroundColor: colors.primaryLight, borderColor: colors.primary }]
-                      : [styles.remindChipDefault, { backgroundColor: colors.bgCard, borderColor: colors.borderDefault }],
-                  ]}
-                  activeOpacity={0.8}
-                  accessibilityRole="checkbox"
-                  accessibilityLabel={`Remind ${option} before`}
-                  accessibilityState={{ checked: isSelected }}
-                >
-                  {isSelected && (
-                    <Ionicons
-                      name="checkmark"
-                      size={14}
-                      color={colors.primary}
-                      style={styles.remindChipCheck}
-                    />
-                  )}
-                  <Text
-                    style={[
-                      styles.remindChipText,
-                      isSelected
-                        ? [styles.remindChipTextSelected, { color: colors.primary }]
-                        : [styles.remindChipTextDefault, { color: colors.textSecondary }],
-                    ]}
-                  >
-                    {option}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
         </ScrollView>
 
         {/* Footer Create Button */}
@@ -662,6 +691,8 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
 };
 
 const styles = StyleSheet.create({
+  scheduleMode: { minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
+  scheduleHelp: { fontSize: 13, lineHeight: 19, marginBottom: 8 },
   container: {
     flex: 1,
   },

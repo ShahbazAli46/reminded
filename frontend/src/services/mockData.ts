@@ -22,7 +22,45 @@ export const MOCK_CONTACTS: Contact[] = [
   { id: '7', name: 'Zainab Raza', phone: '+92 334 7788990', initials: 'ZR', isRegistered: false },
 ];
 
+function calendarSampleTasks(): TaskItem[] {
+  const today = new Date();
+  const examples: [string, number, number, number, boolean][] = [
+    ['Team catch-up meeting', 1, 9, 30, false],
+    ['Send the project proposal', 1, 13, 0, false],
+    ['Pick up the documents', 1, 17, 30, false],
+    ['Review the design updates', 2, 10, 0, false],
+    ['Confirm dinner plans', 2, 18, 0, false],
+    ['Book the dentist appointment', 3, 11, 0, false],
+    ['Prepare meeting notes', 5, 14, 0, false],
+    ['Weekly planning session', 7, 9, 0, false],
+    ['Submit the monthly report', 10, 15, 0, false],
+    ['Follow up on the proposal', 14, 10, 30, false],
+    ['Share the presentation', 1, 12, 0, true],
+    ['Confirm the venue booking', 3, 16, 0, true],
+    ['Review next week’s schedule', 7, 11, 0, true],
+  ];
+  return examples.map(([title, days, hour, minute, created], index) => {
+    const due = new Date(today.getFullYear(), today.getMonth(), today.getDate() + days, hour, minute);
+    return {
+      id: `sample-calendar-${index + 1}`,
+      title: `Sample: ${title}`,
+      assignerName: created ? 'Me' : index % 2 ? 'Bilal' : 'Fatima',
+      assignerInitials: created ? 'ME' : index % 2 ? 'BA' : 'FS',
+      assigneeName: created ? 'Usman' : 'Me',
+      assigneeInitials: created ? 'UT' : 'ME',
+      isCreatedByMe: created,
+      dueAt: due.toISOString(),
+      dueDateText: due.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
+      note: 'Local sample reminder for exploring the calendar and day view.',
+      status: 'Upcoming',
+      priority: index % 4 === 0 ? 'High' : index % 3 === 0 ? 'Low' : 'Medium',
+      remindBefore: [],
+    };
+  });
+}
+
 export const INITIAL_TASKS: TaskItem[] = [
+  ...(__DEV__ ? calendarSampleTasks() : []),
   {
     id: 'task-2',
     title: 'Send the lease PDF to the new tenant',
