@@ -5,10 +5,12 @@ import { pool } from '../config/database.js';
 import { OtpModel } from '../models/otp.model.js';
 import { UserModel, type UserRow } from '../models/user.model.js';
 import { normalizePhoneNumber, hashPhoneNumber } from '../utils/crypto.utils.js';
+import { WhatsAppService } from './whatsapp.service.js';
 
 export interface SendOtpResult {
   phoneNumber: string;
   expiresInSeconds: number;
+  whatsappSent?: boolean;
   devCode?: string;
 }
 
@@ -49,9 +51,26 @@ export class AuthService {
     // Store in DB (5 min validity, pre-cleans previous code)
     await OtpModel.createOtp(normalized, otpCode, 5);
 
+    // Send OTP via WhatsApp if connected
+    let whatsappSent = false;
+    if (WhatsAppService.isReady()) {
+      try {
+        await WhatsAppService.sendMessage(
+          normalized,
+          `Your Reminder++ verification code is: *${otpCode}*\nThis code expires in 5 minutes.`
+        );
+        whatsappSent = true;
+      } catch (err) {
+        console.error('[AuthService] Failed to send OTP via WhatsApp:', err);
+      }
+    } else if (!isDev) {
+      console.warn('[AuthService] WhatsApp client is not ready; OTP could not be delivered.');
+    }
+
     return {
       phoneNumber: normalized,
       expiresInSeconds: 300,
+      whatsappSent,
       devCode: isDev ? otpCode : undefined,
     };
   }

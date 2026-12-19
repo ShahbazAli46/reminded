@@ -5,6 +5,7 @@ import taskRoutes from './task.routes.js';
 import contactRoutes from './contact.routes.js';
 import syncRoutes from './sync.routes.js';
 import mediaRoutes from './media.routes.js';
+import whatsappRoutes from './whatsapp.routes.js';
 
 const apiRoutes: FastifyPluginAsync = async (fastify) => {
   // Health Check
@@ -35,6 +36,9 @@ const apiRoutes: FastifyPluginAsync = async (fastify) => {
 
   // Media Uploads
   await fastify.register(mediaRoutes, { prefix: '/v1/media' });
+
+  // WhatsApp Gateway (Pairing Code & Test Send)
+  await fastify.register(whatsappRoutes, { prefix: '/v1/whatsapp' });
 };
 
 export default apiRoutes;
