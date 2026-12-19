@@ -61,6 +61,10 @@ export class ChatSocket {
     this.closedByUser = false;
     const baseUrl = api.getBaseUrl().replace(/\/api\/?$/, '');
     const url = `${baseUrl.replace(/^http/, 'ws')}/ws/chat/${encodeURIComponent(this.taskId)}`;
+    const isDev = typeof __DEV__ !== 'undefined' ? __DEV__ : process.env.NODE_ENV !== 'production';
+    if (!isDev && !url.startsWith('wss://')) {
+      throw new Error('ChatSocket must use wss:// in production builds');
+    }
     const token = api.getToken();
 
     // React Native accepts the headers option; browsers ignore it and should use

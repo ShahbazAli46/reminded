@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { config } from '../config/env.js';
 
@@ -17,9 +18,11 @@ export async function requireAdminAuth(
 
   const token = typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
     ? authHeader.slice(7)
-    : authHeader;
+    : String(authHeader);
 
-  if (token !== config.adminApiKey) {
+  const tokenBuf = Buffer.from(token);
+  const keyBuf = Buffer.from(config.adminApiKey);
+  if (tokenBuf.length !== keyBuf.length || !crypto.timingSafeEqual(tokenBuf, keyBuf)) {
     reply.code(403).send({
       success: false,
       error: 'Forbidden: Invalid Admin API Key',

@@ -103,6 +103,7 @@ interface AppState {
   isSyncing: boolean;
   syncError: string | null;
   logout: () => void;
+  deleteAccount: () => Promise<void>;
 
   // Dashboard & Task List
   segmentIndex: number; // 0 = Assigned to me, 1 = Created by me
@@ -119,6 +120,7 @@ interface AppState {
   deleteTask: (taskId: string) => Promise<void>;
   receiveAssignedTask: (task: TaskItem) => void;
   updateTaskStatus: (taskId: string, newStatus: TaskStatus) => void;
+  snoozeTask: (taskId: string, targetDate: Date) => void;
   updateTaskDeliveryStatus: (taskId: string, status: 'sent' | 'delivered' | 'notified' | 'opened') => void;
 
   // Incoming Task Toast
@@ -298,7 +300,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }).catch(() => {});
 
         return { success: true, isNewUser: Boolean(isNewUser) };
-      } else if (code === '123456') {
+      } else if (typeof __DEV__ !== 'undefined' && __DEV__ && code === '123456') {
         // Dev fallback
         const mockUser = {
           id: 1,
@@ -326,7 +328,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         return { success: false, isNewUser: false };
       }
     } catch (err: any) {
-      if (code === '123456') {
+      if (typeof __DEV__ !== 'undefined' && __DEV__ && code === '123456') {
         const mockUser = {
           id: 1,
           phoneNumber: phoneNumber || '+923012345678',
@@ -354,7 +356,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  profileName: 'Shahbaz Ali',
+  profileName: '',
   profilePhoto: null,
   publicKeyFingerprint: 'e4a8 •••• 9f2b',
   notificationsEnabled: true,
@@ -482,6 +484,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  deleteAccount: async () => {
+    const token = get().authToken;
+    if (token && !token.startsWith('dev_mock_')) {
+      await api.deleteAccount();
+    }
+    get().logout();
+  },
+
   logout: () => {
     api.setToken(null);
     pendingDownload = false;
@@ -598,6 +608,33 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (generation !== StorageService.getAccountGeneration()) return;
       set({ tasks, incomingTaskToast: { visible: true, task } });
     }).catch(console.warn);
+  },
+
+  snoozeTask: (taskId, targetDate) => {
+    const generation = StorageService.getAccountGeneration();
+    const existing = get().tasks.find((task) => task.id === taskId);
+    if (!existing) return;
+    const dueAt = targetDate.toISOString();
+    const dueDateText = targetDate.toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+    const updated: TaskItem = {
+      ...existing,
+      dueAt,
+      dueDateText,
+      status: 'Upcoming',
+      completedAt: undefined,
+    };
+    StorageService.upsertLocalTask(updated).then(async () => {
+      if (generation !== StorageService.getAccountGeneration()) return;
+      const tasks = await StorageService.loadLocalTasks();
+      if (generation !== StorageService.getAccountGeneration()) return;
+      set({ tasks });
+      NotificationService.scheduleTaskReminders(updated).catch(() => {});
+    }).catch((err) => console.warn('[useAppStore] snoozeTask failed:', err));
   },
 
   updateTaskStatus: (taskId, newStatus) => {
@@ -726,20 +763,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   // Reminder Requests
-  pendingRequests: [
-    {
-      id: 'req-1',
-      senderName: 'Bilal Ahmed',
-      senderPhone: '+92 300 1234567',
-      senderInitials: 'BA',
-      taskTitle: "Pick up Ammi's blood pressure medicine",
-      taskDetails:
-        "They're out of the usual brand, so ask the pharmacist for the generic. Ammi already called ahead.",
-      taskDueDate: 'Today, 6:30 PM',
-      taskPriority: 'High',
-      requestedAt: '10m ago',
-    },
-  ],
+  pendingRequests: [],
 
   respondToSyncedRequest: (requestId, action) => {
     const request = get().pendingRequests.find((item) => item.id === requestId);

@@ -54,6 +54,19 @@ export default function App() {
       await LocalDatabase.setItem(responseKey, responseId);
       if (disposed || useAppStore.getState().authToken !== token) return;
       const store = useAppStore.getState();
+      const action = response.actionIdentifier;
+      if (data?.taskId && action === 'SNOOZE_15M') {
+        store.snoozeTask(data.taskId, new Date(Date.now() + 15 * 60 * 1000));
+        return;
+      }
+      if (data?.taskId && action === 'SNOOZE_1H') {
+        store.snoozeTask(data.taskId, new Date(Date.now() + 60 * 60 * 1000));
+        return;
+      }
+      if (data?.taskId && action === 'MARK_DONE') {
+        store.updateTaskStatus(data.taskId, 'Done, pending confirmation');
+        return;
+      }
       if (data?.taskId && store.tasks.some((task) => task.id === data.taskId)) store.selectTask(data.taskId);
       else if (['new_request', 'contact_request', 'requests'].includes(data?.type)) store.navigateTo('Requests');
       else store.navigateTo('TaskList');

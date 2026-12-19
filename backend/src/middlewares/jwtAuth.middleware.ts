@@ -20,13 +20,6 @@ export async function requireUserAuth(
   const authHeader = request.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    if (config.nodeEnv === 'development') {
-      request.user = {
-        userId: 1,
-        phoneNumber: '+923001234567',
-      };
-      return;
-    }
     reply.code(401).send({
       success: false,
       error: 'Unauthorized: Missing or invalid Bearer token',
@@ -40,13 +33,6 @@ export async function requireUserAuth(
     const decoded = jwt.verify(token, config.jwtSecret) as AuthenticatedUser;
     request.user = decoded;
   } catch (err: any) {
-    if (config.nodeEnv === 'development') {
-      request.user = {
-        userId: 1,
-        phoneNumber: '+923001234567',
-      };
-      return;
-    }
     reply.code(401).send({
       success: false,
       error: 'Unauthorized: Session token has expired or is invalid',

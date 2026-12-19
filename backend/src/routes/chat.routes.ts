@@ -35,17 +35,13 @@ function authenticateSocket(request: { headers: Record<string, string | string[]
     : null;
 
   if (!token) {
-    return config.nodeEnv === 'development'
-      ? { userId: 1, phoneNumber: '+923001234567' }
-      : null;
+    return null;
   }
 
   try {
     return jwt.verify(token, config.jwtSecret) as AuthenticatedUser;
   } catch {
-    return config.nodeEnv === 'development'
-      ? { userId: 1, phoneNumber: '+923001234567' }
-      : null;
+    return null;
   }
 }
 

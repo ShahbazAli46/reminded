@@ -15,6 +15,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post('/fcm-token', { preHandler: [requireUserAuth] }, AuthController.registerFcmToken);
   fastify.delete('/fcm-token', { preHandler: [requireUserAuth] }, AuthController.unregisterFcmToken);
   fastify.post('/test-notification', { preHandler: [requireUserAuth] }, AuthController.sendTestNotification);
+  fastify.delete('/account', { preHandler: [requireUserAuth] }, AuthController.deleteAccount);
 };
 
 export default authRoutes;

@@ -3,12 +3,25 @@ import path from 'path';
 
 dotenv.config();
 
+const nodeEnv = process.env.NODE_ENV || 'development';
+
+function requireSecret(name: string): string {
+  const value = process.env[name];
+  if (!value) {
+    throw new Error(`Missing required environment variable: ${name}`);
+  }
+  return value;
+}
+
 export const config = {
   port: parseInt(process.env.PORT || '5001', 10),
-  nodeEnv: process.env.NODE_ENV || 'development',
+  nodeEnv,
   appUrl: process.env.APP_URL || 'http://localhost:5001',
-  adminApiKey: process.env.ADMIN_API_KEY || 'supersecretadminkey_reminder_2026',
-  jwtSecret: process.env.JWT_SECRET || 'reminder_jwt_secret_dev_key_2026',
+  corsOrigin: process.env.CORS_ORIGIN
+    ? process.env.CORS_ORIGIN.split(',').map((origin) => origin.trim()).filter(Boolean)
+    : (nodeEnv === 'development' ? '*' : false),
+  adminApiKey: requireSecret('ADMIN_API_KEY'),
+  jwtSecret: requireSecret('JWT_SECRET'),
 
   r2: {
     accountId: process.env.R2_ACCOUNT_ID || '',

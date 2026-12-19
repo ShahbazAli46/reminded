@@ -1,6 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { TaskService } from '../services/task.service.js';
+import { TaskMediaModel } from '../models/task-media.model.js';
 import { R2Service } from '../services/r2.service.js';
 
 const objectIdSchema = z.string().uuid();
@@ -38,6 +39,11 @@ export class MediaController {
       const objectId = objectIdSchema.parse((request.params as { objectId: string }).objectId);
       const { taskId } = mediaQuerySchema.parse(request.query);
       await TaskService.getTaskDetails(taskId, request.user!.userId, { limit: 1 });
+      const ownsMedia = await TaskMediaModel.exists(taskId, objectId);
+      if (!ownsMedia) {
+        reply.code(404).send({ success: false, error: 'Media not found for this task' });
+        return;
+      }
       const download = await R2Service.createPresignedDownload(objectId);
       reply.send({ success: true, data: download });
     } catch (err: any) {
@@ -54,6 +60,11 @@ export class MediaController {
       const objectId = objectIdSchema.parse((request.params as { objectId: string }).objectId);
       const { taskId } = mediaQuerySchema.parse(request.query);
       await TaskService.getTaskDetails(taskId, request.user!.userId, { limit: 1 });
+      const ownsMedia = await TaskMediaModel.exists(taskId, objectId);
+      if (!ownsMedia) {
+        reply.code(404).send({ success: false, error: 'Media not found for this task' });
+        return;
+      }
       await R2Service.delete(objectId);
       reply.code(204).send();
     } catch (err: any) {

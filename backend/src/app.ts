@@ -22,7 +22,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   await app.register(fastifyCors, {
-    origin: '*',
+    origin: config.corsOrigin,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'x-admin-api-key', 'x-maintenance-bypass'],
   });

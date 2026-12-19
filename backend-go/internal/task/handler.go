@@ -1,0 +1,378 @@
+package task
+
+import (
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+
+	"reminder-backend-go/internal/config"
+	"reminder-backend-go/internal/fcm"
+	"reminder-backend-go/internal/middleware"
+	"reminder-backend-go/internal/utils"
+)
+
+type Handler struct {
+	pool   *sql.DB
+	cfg    *config.Config
+	fcmSvc *fcm.Service
+}
+
+func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config, fcmSvc *fcm.Service) {
+	h := &Handler{pool: pool, cfg: cfg, fcmSvc: fcmSvc}
+	auth := middleware.RequireUserAuth(cfg.JWTSecret)
+
+	for _, prefix := range []string{"/api/v1/tasks", "/api/v1/reminders"} {
+		mux.Handle("GET "+prefix, auth(http.HandlerFunc(h.getTasks)))
+		mux.Handle("POST "+prefix, auth(http.HandlerFunc(h.createTask)))
+		mux.Handle("GET "+prefix+"/{id}", auth(http.HandlerFunc(h.getTaskDetails)))
+		mux.Handle("PUT "+prefix+"/{id}", auth(http.HandlerFunc(h.updateFields)))
+		mux.Handle("DELETE "+prefix+"/{id}", auth(http.HandlerFunc(h.deleteTask)))
+		mux.Handle("PATCH "+prefix+"/{id}/status", auth(http.HandlerFunc(h.updateStatus)))
+		mux.Handle("PATCH "+prefix+"/{id}/read", auth(http.HandlerFunc(h.markRead)))
+		mux.Handle("POST "+prefix+"/{id}/delivery-ack", auth(http.HandlerFunc(h.ackDelivered)))
+		mux.Handle("POST "+prefix+"/{id}/notified-ack", auth(http.HandlerFunc(h.ackNotified)))
+		mux.Handle("POST "+prefix+"/{id}/comments", auth(http.HandlerFunc(h.postComment)))
+	}
+}
+
+func (h *Handler) getTasks(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.UserFromContext(r.Context())
+	if !ok {
+		utils.WriteError(w, http.StatusUnauthorized, "Unauthorized", nil)
+		return
+	}
+	tasks, err := ListForUser(r.Context(), h.pool, user.UserID)
+	if err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to fetch tasks", err.Error())
+		return
+	}
+	utils.WriteSuccess(w, http.StatusOK, map[string]any{"tasks": tasks}, "", nil)
+}
+
+func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.UserFromContext(r.Context())
+	if !ok {
+		utils.WriteError(w, http.StatusUnauthorized, "Unauthorized", nil)
+		return
+	}
+
+	var body struct {
+		ID                          string          `json:"id"`
+		AssigneePhone               string          `json:"assigneePhone"`
+		EncryptedTaskKeyForCreator  string          `json:"encryptedTaskKeyForCreator"`
+		EncryptedTaskKeyForAssignee *string         `json:"encryptedTaskKeyForAssignee"`
+		EncryptedPayload            string          `json:"encryptedPayload"`
+		PayloadIV                   string          `json:"payloadIv"`
+		Priority                    string          `json:"priority"`
+		DueAt                       string          `json:"dueAt"`
+		RemindBefore                json.RawMessage `json:"remindBefore"`
+		RepeatPattern               string          `json:"repeatPattern"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		utils.WriteError(w, http.StatusBadRequest, "Invalid request body", err.Error())
+		return
+	}
+	if body.AssigneePhone == "" || body.EncryptedTaskKeyForCreator == "" || body.EncryptedPayload == "" || body.PayloadIV == "" || body.DueAt == "" {
+		utils.WriteError(w, http.StatusBadRequest, "Missing required encrypted task fields", nil)
+		return
+	}
+
+	taskID := body.ID
+	if taskID == "" {
+		taskID = newUUID()
+	}
+	priority := body.Priority
+	if priority == "" {
+		priority = "medium"
+	}
+	repeatPattern := body.RepeatPattern
+	if repeatPattern == "" {
+		repeatPattern = "none"
+	}
+	dueAt, err := time.Parse(time.RFC3339, body.DueAt)
+	if err != nil {
+		utils.WriteError(w, http.StatusBadRequest, "Invalid dueAt timestamp", err.Error())
+		return
+	}
+
+	normalizedPhone := utils.NormalizePhoneNumber(body.AssigneePhone)
+	phoneHash := utils.HashPhoneNumber(normalizedPhone)
+	var assigneeID sql.NullInt64
+	_ = h.pool.QueryRowContext(r.Context(), `SELECT id FROM users WHERE phone_hash = ? LIMIT 1`, phoneHash).Scan(&assigneeID)
+
+	var remindArg any
+	if len(body.RemindBefore) > 0 {
+		remindArg = string(body.RemindBefore)
+	}
+
+	_, err = h.pool.ExecContext(r.Context(),
+		`INSERT INTO tasks (
+			id, creator_id, assignee_phone, assignee_id,
+			encrypted_task_key_for_creator, encrypted_task_key_for_assignee,
+			encrypted_payload, payload_iv, priority, status, due_at, remind_before, repeat_pattern, read_state
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'upcoming', ?, ?, ?, 'sent')`,
+		taskID, user.UserID, normalizedPhone, assigneeID,
+		body.EncryptedTaskKeyForCreator, body.EncryptedTaskKeyForAssignee,
+		body.EncryptedPayload, body.PayloadIV, priority, dueAt, remindArg, repeatPattern,
+	)
+	if err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to create task", err.Error())
+		return
+	}
+
+	if assigneeID.Valid && assigneeID.Int64 != user.UserID && h.fcmSvc != nil {
+		go h.fcmSvc.NotifyNewTask(r.Context(), fcm.NewTaskPushParams{
+			ReceiverID: assigneeID.Int64,
+			TaskID:     taskID,
+			Title:      "New encrypted reminder",
+			SenderName: user.PhoneNumber,
+			DueAt:      dueAt,
+		})
+	}
+
+	created, _ := FindByIDForUser(r.Context(), h.pool, taskID, user.UserID)
+	utils.WriteSuccess(w, http.StatusCreated, map[string]any{"task": created}, "Task created", nil)
+}
+
+func (h *Handler) getTaskDetails(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.UserFromContext(r.Context())
+	if !ok {
+		utils.WriteError(w, http.StatusUnauthorized, "Unauthorized", nil)
+		return
+	}
+	taskID := r.PathValue("id")
+	t, err := FindByIDForUser(r.Context(), h.pool, taskID, user.UserID)
+	if err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to fetch task", err.Error())
+		return
+	}
+	if t == nil {
+		utils.WriteError(w, http.StatusNotFound, "Task not found", nil)
+		return
+	}
+	comments, err := ListComments(r.Context(), h.pool, taskID)
+	if err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to fetch comments", err.Error())
+		return
+	}
+	utils.WriteSuccess(w, http.StatusOK, map[string]any{"task": t, "comments": comments}, "", nil)
+}
+
+func (h *Handler) updateFields(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.UserFromContext(r.Context())
+	if !ok {
+		utils.WriteError(w, http.StatusUnauthorized, "Unauthorized", nil)
+		return
+	}
+	taskID := r.PathValue("id")
+	t, err := FindByIDForUser(r.Context(), h.pool, taskID, user.UserID)
+	if err != nil || t == nil {
+		utils.WriteError(w, http.StatusNotFound, "Task not found", nil)
+		return
+	}
+
+	var body struct {
+		EncryptedPayload            *string `json:"encryptedPayload"`
+		PayloadIV                   *string `json:"payloadIv"`
+		EncryptedTaskKeyForAssignee *string `json:"encryptedTaskKeyForAssignee"`
+		Priority                    *string `json:"priority"`
+		DueAt                       *string `json:"dueAt"`
+		RepeatPattern               *string `json:"repeatPattern"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		utils.WriteError(w, http.StatusBadRequest, "Invalid request body", err.Error())
+		return
+	}
+
+	sets := make([]string, 0)
+	args := make([]any, 0)
+	if body.EncryptedPayload != nil {
+		sets = append(sets, "encrypted_payload = ?")
+		args = append(args, *body.EncryptedPayload)
+	}
+	if body.PayloadIV != nil {
+		sets = append(sets, "payload_iv = ?")
+		args = append(args, *body.PayloadIV)
+	}
+	if body.EncryptedTaskKeyForAssignee != nil {
+		sets = append(sets, "encrypted_task_key_for_assignee = ?")
+		args = append(args, *body.EncryptedTaskKeyForAssignee)
+	}
+	if body.Priority != nil {
+		sets = append(sets, "priority = ?")
+		args = append(args, *body.Priority)
+	}
+	if body.DueAt != nil {
+		if parsed, err := time.Parse(time.RFC3339, *body.DueAt); err == nil {
+			sets = append(sets, "due_at = ?")
+			args = append(args, parsed)
+		}
+	}
+	if body.RepeatPattern != nil {
+		sets = append(sets, "repeat_pattern = ?")
+		args = append(args, *body.RepeatPattern)
+	}
+
+	if len(sets) > 0 {
+		args = append(args, taskID)
+		_, err = h.pool.ExecContext(r.Context(), `UPDATE tasks SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+		if err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to update task", err.Error())
+			return
+		}
+	}
+
+	updated, _ := FindByIDForUser(r.Context(), h.pool, taskID, user.UserID)
+	utils.WriteSuccess(w, http.StatusOK, map[string]any{"task": updated}, "Task updated", nil)
+}
+
+func (h *Handler) deleteTask(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.UserFromContext(r.Context())
+	if !ok {
+		utils.WriteError(w, http.StatusUnauthorized, "Unauthorized", nil)
+		return
+	}
+	taskID := r.PathValue("id")
+	res, err := h.pool.ExecContext(r.Context(), `DELETE FROM tasks WHERE id = ? AND creator_id = ?`, taskID, user.UserID)
+	if err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to delete task", err.Error())
+		return
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		utils.WriteError(w, http.StatusNotFound, "Task not found or not owned by user", nil)
+		return
+	}
+	utils.WriteSuccess(w, http.StatusOK, nil, "Task deleted", nil)
+}
+
+func (h *Handler) updateStatus(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.UserFromContext(r.Context())
+	if !ok {
+		utils.WriteError(w, http.StatusUnauthorized, "Unauthorized", nil)
+		return
+	}
+	taskID := r.PathValue("id")
+	t, err := FindByIDForUser(r.Context(), h.pool, taskID, user.UserID)
+	if err != nil || t == nil {
+		utils.WriteError(w, http.StatusNotFound, "Task not found", nil)
+		return
+	}
+
+	var body struct {
+		Status                  string `json:"status"`
+		SystemMessageCiphertext string `json:"systemMessageCiphertext"`
+		SystemMessageIV         string `json:"systemMessageIv"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Status == "" {
+		utils.WriteError(w, http.StatusBadRequest, "status is required", nil)
+		return
+	}
+
+	if body.Status == "completed" {
+		_, err = h.pool.ExecContext(r.Context(), `UPDATE tasks SET status = ?, completed_at = NOW() WHERE id = ?`, body.Status, taskID)
+	} else {
+		_, err = h.pool.ExecContext(r.Context(), `UPDATE tasks SET status = ?, completed_at = NULL WHERE id = ?`, body.Status, taskID)
+	}
+	if err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to update status", err.Error())
+		return
+	}
+
+	if body.SystemMessageCiphertext != "" && body.SystemMessageIV != "" {
+		_, _ = h.pool.ExecContext(r.Context(),
+			`INSERT INTO task_comments (id, task_id, sender_id, is_system, message_type, encrypted_content, content_iv, read_state)
+			 VALUES (?, ?, ?, 1, 'system', ?, ?, 'sent')`,
+			newUUID(), taskID, user.UserID, body.SystemMessageCiphertext, body.SystemMessageIV,
+		)
+	}
+
+	updated, _ := FindByIDForUser(r.Context(), h.pool, taskID, user.UserID)
+	utils.WriteSuccess(w, http.StatusOK, map[string]any{"task": updated}, "Status updated", nil)
+}
+
+func (h *Handler) markRead(w http.ResponseWriter, r *http.Request) {
+	h.updateReadState(w, r, "opened")
+}
+
+func (h *Handler) ackDelivered(w http.ResponseWriter, r *http.Request) {
+	h.updateReadState(w, r, "delivered")
+}
+
+func (h *Handler) ackNotified(w http.ResponseWriter, r *http.Request) {
+	h.updateReadState(w, r, "notified")
+}
+
+func (h *Handler) updateReadState(w http.ResponseWriter, r *http.Request, state string) {
+	user, ok := middleware.UserFromContext(r.Context())
+	if !ok {
+		utils.WriteError(w, http.StatusUnauthorized, "Unauthorized", nil)
+		return
+	}
+	taskID := r.PathValue("id")
+	res, err := h.pool.ExecContext(r.Context(),
+		`UPDATE tasks SET read_state = ? WHERE id = ? AND (creator_id = ? OR assignee_id = ?)`,
+		state, taskID, user.UserID, user.UserID,
+	)
+	if err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to update read state", err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		utils.WriteError(w, http.StatusNotFound, "Task not found", nil)
+		return
+	}
+	utils.WriteSuccess(w, http.StatusOK, map[string]any{"readState": state}, "Read state updated", nil)
+}
+
+func (h *Handler) postComment(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.UserFromContext(r.Context())
+	if !ok {
+		utils.WriteError(w, http.StatusUnauthorized, "Unauthorized", nil)
+		return
+	}
+	taskID := r.PathValue("id")
+	t, err := FindByIDForUser(r.Context(), h.pool, taskID, user.UserID)
+	if err != nil || t == nil {
+		utils.WriteError(w, http.StatusNotFound, "Task not found", nil)
+		return
+	}
+
+	var body struct {
+		ID                   string `json:"id"`
+		MessageType          string `json:"messageType"`
+		EncryptedContent     string `json:"encryptedContent"`
+		ContentIV            string `json:"contentIv"`
+		VoiceDurationSeconds *int   `json:"voiceDurationSeconds"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		utils.WriteError(w, http.StatusBadRequest, "Invalid request body", err.Error())
+		return
+	}
+	if body.EncryptedContent == "" || body.ContentIV == "" {
+		utils.WriteError(w, http.StatusBadRequest, "encryptedContent and contentIv are required", nil)
+		return
+	}
+	msgType := body.MessageType
+	if msgType == "" {
+		msgType = "text"
+	}
+	commentID := body.ID
+	if commentID == "" {
+		commentID = newUUID()
+	}
+
+	_, err = h.pool.ExecContext(r.Context(),
+		`INSERT INTO task_comments (id, task_id, sender_id, is_system, message_type, encrypted_content, content_iv, voice_duration_seconds, read_state)
+		 VALUES (?, ?, ?, 0, ?, ?, ?, ?, 'sent')`,
+		commentID, taskID, user.UserID, msgType, body.EncryptedContent, body.ContentIV, body.VoiceDurationSeconds,
+	)
+	if err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to post comment", err.Error())
+		return
+	}
+
+	utils.WriteSuccess(w, http.StatusCreated, map[string]any{"id": commentID, "taskId": taskID}, "Comment posted", nil)
+}

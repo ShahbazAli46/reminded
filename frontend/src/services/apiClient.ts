@@ -2,13 +2,29 @@ import axios, { type AxiosInstance } from 'axios';
 import { Platform } from 'react-native';
 import * as fzstd from 'fzstd';
 
-// In development: adb reverse forwards 127.0.0.1:5001 to the Mac host
-export const DEFAULT_API_URL = Platform.select({
-  android: 'http://127.0.0.1:5001/api',
-  ios: 'http://127.0.0.1:5001/api',
-  web: 'http://127.0.0.1:5001/api',
-  default: 'http://127.0.0.1:5001/api',
-});
+const ENV_API_URL = process.env.EXPO_PUBLIC_API_URL?.trim();
+const IS_DEV = typeof __DEV__ !== 'undefined' ? __DEV__ : process.env.NODE_ENV !== 'production';
+
+function resolveDefaultApiUrl(): string {
+  if (ENV_API_URL) {
+    if (!IS_DEV && !ENV_API_URL.startsWith('https://')) {
+      throw new Error('EXPO_PUBLIC_API_URL must use https:// in production builds');
+    }
+    return ENV_API_URL.replace(/\/+$/, '');
+  }
+  if (!IS_DEV) {
+    throw new Error('EXPO_PUBLIC_API_URL must be configured with an https:// URL in production builds');
+  }
+  // In development: adb reverse forwards 127.0.0.1:5001 to the Mac host
+  return Platform.select({
+    android: 'http://127.0.0.1:5001/api',
+    ios: 'http://127.0.0.1:5001/api',
+    web: 'http://127.0.0.1:5001/api',
+    default: 'http://127.0.0.1:5001/api',
+  })!;
+}
+
+export const DEFAULT_API_URL = resolveDefaultApiUrl();
 
 /**
  * ============================================================================
@@ -98,6 +114,9 @@ class ApiClient {
   }
 
   setBaseUrl(url: string) {
+    if (!IS_DEV && !url.startsWith('https://')) {
+      throw new Error('API base URL must use https:// in production builds');
+    }
     this.client.defaults.baseURL = url;
   }
 
@@ -163,6 +182,12 @@ class ApiClient {
   // Device & Push Notifications: Unregister FCM token on logout
   async unregisterFcmToken(fcmToken?: string) {
     const response = await this.client.delete('/v1/auth/fcm-token', { data: { fcmToken } });
+    return response.data;
+  }
+
+  // Auth: Delete Account
+  async deleteAccount() {
+    const response = await this.client.delete('/v1/auth/account');
     return response.data;
   }
 

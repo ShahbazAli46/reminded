@@ -282,6 +282,7 @@ export const NotificationService = {
               data: { taskId: task.id, type: 'reminder_alarm' },
               sound: 'default',
               priority: Notifications.AndroidNotificationPriority.MAX,
+              categoryIdentifier: 'REMINDER_ACTIONS',
             },
             trigger: new Date(dueTimestamp),
           });
@@ -303,6 +304,7 @@ export const NotificationService = {
               data: { taskId: task.id, type: 'reminder_alarm', repeatPattern: task.repeatPattern },
               sound: 'default',
               priority: Notifications.AndroidNotificationPriority.MAX,
+              categoryIdentifier: 'REMINDER_ACTIONS',
             },
             trigger: repeatTrigger,
           });
@@ -327,6 +329,7 @@ export const NotificationService = {
                 body: `Assigned by ${task.assignerName || 'a contact'}. Due at ${task.dueDateText || 'scheduled time'}.`,
                 data: { taskId: task.id, type: 'reminder_alarm' },
                 sound: 'default',
+                categoryIdentifier: 'REMINDER_ACTIONS',
               },
               trigger: new Date(triggerTime),
             });
@@ -581,6 +584,14 @@ export const NotificationService = {
         handlers.onReceived(notification);
       }
     });
+
+    if (Platform.OS !== 'web' && typeof Notifications.setNotificationCategoryAsync === 'function') {
+      Notifications.setNotificationCategoryAsync('REMINDER_ACTIONS', [
+        { identifier: 'SNOOZE_15M', buttonTitle: 'Snooze 15m', options: { opensAppToForeground: false } },
+        { identifier: 'SNOOZE_1H', buttonTitle: 'Snooze 1h', options: { opensAppToForeground: false } },
+        { identifier: 'MARK_DONE', buttonTitle: 'Mark Done', options: { opensAppToForeground: false } },
+      ]).catch((err) => console.warn('[NotificationService] Category setup failed:', err));
+    }
 
     _responseListener = Notifications.addNotificationResponseReceivedListener((response) => {
       console.log('👆 [NotificationService] User tapped notification:', response.notification.request.content.title);

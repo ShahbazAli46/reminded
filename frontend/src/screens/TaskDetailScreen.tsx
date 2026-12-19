@@ -42,6 +42,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
     currentUser,
     retryChatMessage,
     updateTaskStatus,
+    snoozeTask,
     openImageViewer,
     navigateTo,
   } = useAppStore();
@@ -262,6 +263,40 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
             </Text>
           )}
         </View>
+        {(currentTask.status === 'Upcoming' || currentTask.status === 'Pending') && (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginTop: spacing.sm, flexWrap: 'wrap' }}>
+            <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textSecondary, marginRight: 4 }}>Snooze:</Text>
+            {[
+              { label: '+15m', getDate: () => new Date(Date.now() + 15 * 60 * 1000) },
+              { label: '+1h', getDate: () => new Date(Date.now() + 60 * 60 * 1000) },
+              {
+                label: 'Tomorrow 9 AM',
+                getDate: () => {
+                  const d = new Date();
+                  d.setDate(d.getDate() + 1);
+                  d.setHours(9, 0, 0, 0);
+                  return d;
+                },
+              },
+            ].map((opt) => (
+              <TouchableOpacity
+                key={opt.label}
+                onPress={() => snoozeTask(currentTask.id, opt.getDate())}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                  borderRadius: radius.pill,
+                  borderWidth: 1,
+                  borderColor: colors.borderDefault,
+                  backgroundColor: colors.bgSubtle,
+                }}
+                activeOpacity={0.75}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textPrimary }}>{opt.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
       </View>
 
       {/* Attachment Card if present */}

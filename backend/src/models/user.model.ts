@@ -146,4 +146,31 @@ export class UserModel {
       );
     }
   }
+
+  static async deleteById(id: number): Promise<boolean> {
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.query<UserRow[]>(
+        'SELECT phone_number FROM users WHERE id = ? LIMIT 1',
+        [id]
+      );
+      if (rows.length === 0) {
+        await conn.rollback();
+        return false;
+      }
+      const phoneNumber = rows[0].phone_number;
+      await conn.query('DELETE FROM otps WHERE phone_number = ?', [phoneNumber]);
+      await conn.query('DELETE FROM user_sync_changes WHERE user_id = ?', [id]);
+      await conn.query('DELETE FROM user_sync_state WHERE user_id = ?', [id]);
+      await conn.query('DELETE FROM users WHERE id = ?', [id]);
+      await conn.commit();
+      return true;
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  }
 }

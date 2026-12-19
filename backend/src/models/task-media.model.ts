@@ -21,4 +21,12 @@ export class TaskMediaModel {
     );
     return rows.map((row) => row.object_id);
   }
+
+  static async exists(taskId: string, objectId: string): Promise<boolean> {
+    const [rows] = await pool.query<TaskMediaRow[]>(
+      'SELECT object_id FROM task_media WHERE task_id = ? AND object_id = ? LIMIT 1',
+      [taskId, objectId],
+    );
+    return rows.length > 0;
+  }
 }

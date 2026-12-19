@@ -41,13 +41,17 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
 }) => {
   const { colors, isDark } = useTheme();
   const [filterMode, setFilterMode] = useState<'original' | 'scanned'>('original');
-  const [currentUri, setCurrentUri] = useState<string | null>(imageUri);
+  const [originalUri, setOriginalUri] = useState<string | null>(imageUri);
+  const [scannedUri, setScannedUri] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+
+  const currentUri = filterMode === 'scanned' && scannedUri ? scannedUri : originalUri;
 
   // Sync imageUri when opened
   React.useEffect(() => {
     if (imageUri) {
-      setCurrentUri(imageUri);
+      setOriginalUri(imageUri);
+      setScannedUri(null);
       setFilterMode('original');
     }
   }, [imageUri]);
@@ -61,7 +65,12 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
         [{ rotate: 90 }],
         { compress: 0.9, format: ImageManipulator.SaveFormat.JPEG }
       );
-      setCurrentUri(result.uri);
+      if (filterMode === 'scanned') {
+        setScannedUri(result.uri);
+      } else {
+        setOriginalUri(result.uri);
+        setScannedUri(null);
+      }
     } catch (err) {
       console.warn('Rotation failed:', err);
     } finally {
@@ -69,22 +78,74 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
     }
   };
 
+  const applyWebDocumentScanFilter = (uri: string): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const img = new (globalThis as any).Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        try {
+          const maxW = 1800;
+          const scale = img.width > maxW ? maxW / img.width : 1;
+          const width = Math.round(img.width * scale);
+          const height = Math.round(img.height * scale);
+          const canvas = (globalThis as any).document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return resolve(uri);
+          ctx.drawImage(img, 0, 0, width, height);
+          const imageData = ctx.getImageData(0, 0, width, height);
+          const data = imageData.data;
+          for (let i = 0; i < data.length; i += 4) {
+            // Luminance grayscale
+            const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+            // Paper-white & ink-dark contrast stretch
+            let v: number;
+            if (lum > 195) {
+              v = 255;
+            } else if (lum < 75) {
+              v = Math.max(0, lum * 0.65);
+            } else {
+              v = ((lum - 75) / 120) * 255;
+            }
+            data[i] = v;
+            data[i + 1] = v;
+            data[i + 2] = v;
+          }
+          ctx.putImageData(imageData, 0, 0);
+          resolve(canvas.toDataURL('image/jpeg', 0.88));
+        } catch (e) {
+          reject(e);
+        }
+      };
+      img.onerror = reject;
+      img.src = uri;
+    });
+  };
+
   const handleSelectMode = async (mode: 'original' | 'scanned') => {
-    if (mode === 'original' || !currentUri || filterMode === 'scanned') {
+    if (mode === 'original' || !originalUri) {
       setFilterMode(mode);
+      return;
+    }
+    if (scannedUri) {
+      setFilterMode('scanned');
       return;
     }
 
     setIsProcessing(true);
     try {
-      // Keep attachments lightweight while preparing the enhanced document preview.
-      // The preview treatment below improves contrast without changing the source photo.
-      const result = await ImageManipulator.manipulateAsync(
-        currentUri,
-        [{ resize: { width: 1800 } }],
-        { compress: 0.84, format: ImageManipulator.SaveFormat.JPEG }
-      );
-      setCurrentUri(result.uri);
+      if (Platform.OS === 'web' && typeof (globalThis as any).document !== 'undefined') {
+        const enhanced = await applyWebDocumentScanFilter(originalUri);
+        setScannedUri(enhanced);
+      } else {
+        const result = await ImageManipulator.manipulateAsync(
+          originalUri,
+          [{ resize: { width: 1800 } }],
+          { compress: 0.88, format: ImageManipulator.SaveFormat.JPEG }
+        );
+        setScannedUri(result.uri);
+      }
       setFilterMode('scanned');
     } catch (err) {
       console.warn('Document enhancement failed:', err);

@@ -262,4 +262,24 @@ export class AuthController {
       throw err;
     }
   }
+
+  /**
+   * DELETE /api/v1/auth/account
+   */
+  static async deleteAccount(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+    try {
+      const userId = request.user!.userId;
+      await AuthService.deleteAccount(userId);
+      reply.code(200).send({
+        success: true,
+        message: 'Account deleted successfully.',
+      });
+    } catch (err: any) {
+      if (err.message === 'User not found') {
+        reply.code(404).send({ success: false, error: 'User not found' });
+        return;
+      }
+      throw err;
+    }
+  }
 }

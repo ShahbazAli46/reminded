@@ -1,0 +1,128 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/joho/godotenv"
+)
+
+type R2Config struct {
+	AccountID       string
+	Endpoint        string
+	Bucket          string
+	Region          string
+	AccessKeyID     string
+	SecretAccessKey string
+}
+
+type DBConfig struct {
+	Host            string
+	Port            int
+	User            string
+	Password        string
+	Database        string
+	ConnectionLimit int
+}
+
+type FirebaseConfig struct {
+	ProjectID   string
+	ClientEmail string
+	PrivateKey  string
+}
+
+type Config struct {
+	Port                          int
+	NodeEnv                       string
+	AppURL                        string
+	CORSOrigins                   []string
+	AdminAPIKey                   string
+	JWTSecret                     string
+	R2                            R2Config
+	DB                            DBConfig
+	AndroidBackgroundPushEnabled  bool
+	Firebase                      FirebaseConfig
+}
+
+func Load() (*Config, error) {
+	_ = godotenv.Load()
+
+	nodeEnv := getEnv("NODE_ENV", "development")
+
+	adminAPIKey, err := requireSecret("ADMIN_API_KEY")
+	if err != nil {
+		return nil, err
+	}
+	jwtSecret, err := requireSecret("JWT_SECRET")
+	if err != nil {
+		return nil, err
+	}
+
+	var corsOrigins []string
+	if raw := strings.TrimSpace(os.Getenv("CORS_ORIGIN")); raw != "" {
+		for _, o := range strings.Split(raw, ",") {
+			if trimmed := strings.TrimSpace(o); trimmed != "" {
+				corsOrigins = append(corsOrigins, trimmed)
+			}
+		}
+	} else if nodeEnv == "development" {
+		corsOrigins = []string{"*"}
+	}
+
+	return &Config{
+		Port:        getEnvInt("PORT", 5001),
+		NodeEnv:     nodeEnv,
+		AppURL:      getEnv("APP_URL", "http://localhost:5001"),
+		CORSOrigins: corsOrigins,
+		AdminAPIKey: adminAPIKey,
+		JWTSecret:   jwtSecret,
+		R2: R2Config{
+			AccountID:       os.Getenv("R2_ACCOUNT_ID"),
+			Endpoint:        os.Getenv("R2_ENDPOINT"),
+			Bucket:          getEnv("R2_BUCKET", "reminder"),
+			Region:          getEnv("R2_REGION", "auto"),
+			AccessKeyID:     os.Getenv("R2_ACCESS_KEY_ID"),
+			SecretAccessKey: os.Getenv("R2_SECRET_ACCESS_KEY"),
+		},
+		DB: DBConfig{
+			Host:            getEnv("DB_HOST", "127.0.0.1"),
+			Port:            getEnvInt("DB_PORT", 3306),
+			User:            getEnv("DB_USER", "root"),
+			Password:        os.Getenv("DB_PASSWORD"),
+			Database:        getEnv("DB_NAME", "reminder_app_db"),
+			ConnectionLimit: getEnvInt("DB_CONNECTION_LIMIT", 10),
+		},
+		AndroidBackgroundPushEnabled: os.Getenv("ANDROID_BACKGROUND_PUSH_ENABLED") == "true",
+		Firebase: FirebaseConfig{
+			ProjectID:   os.Getenv("FIREBASE_PROJECT_ID"),
+			ClientEmail: os.Getenv("FIREBASE_CLIENT_EMAIL"),
+			PrivateKey:  strings.ReplaceAll(os.Getenv("FIREBASE_PRIVATE_KEY"), `\n`, "\n"),
+		},
+	}, nil
+}
+
+func requireSecret(name string) (string, error) {
+	val := os.Getenv(name)
+	if val == "" {
+		return "", fmt.Errorf("missing required environment variable: %s", name)
+	}
+	return val, nil
+}
+
+func getEnv(key, fallback string) string {
+	if val := os.Getenv(key); val != "" {
+		return val
+	}
+	return fallback
+}
+
+func getEnvInt(key string, fallback int) int {
+	if val := os.Getenv(key); val != "" {
+		if parsed, err := strconv.Atoi(val); err == nil {
+			return parsed
+		}
+	}
+	return fallback
+}

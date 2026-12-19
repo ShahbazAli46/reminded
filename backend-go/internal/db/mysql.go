@@ -1,0 +1,56 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"time"
+
+	_ "github.com/go-sql-driver/mysql"
+	"reminder-backend-go/internal/config"
+)
+
+// Connect opens a MySQL connection pool matching the configured limits and verifies connectivity.
+func Connect(cfg config.DBConfig) (*sql.DB, error) {
+	dsn := fmt.Sprintf(
+		"%s:%s@tcp(%s:%d)/%s?parseTime=true&multiStatements=true&charset=utf8mb4&collation=utf8mb4_unicode_ci",
+		cfg.User,
+		cfg.Password,
+		cfg.Host,
+		cfg.Port,
+		cfg.Database,
+	)
+
+	pool, err := sql.Open("mysql", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open mysql: %w", err)
+	}
+
+	limit := cfg.ConnectionLimit
+	if limit <= 0 {
+		limit = 10
+	}
+	pool.SetMaxOpenConns(limit)
+	pool.SetMaxIdleConns(limit)
+	pool.SetConnMaxLifetime(30 * time.Minute)
+	pool.SetConnMaxIdleTime(5 * time.Minute)
+
+	if err := pool.Ping(); err != nil {
+		_ = pool.Close()
+		return nil, fmt.Errorf("ping mysql: %w", err)
+	}
+
+	return pool, nil
+}
+
+// InitSchema executes the SQL schema file against the connected database.
+func InitSchema(pool *sql.DB, schemaPath string) error {
+	raw, err := os.ReadFile(schemaPath)
+	if err != nil {
+		return fmt.Errorf("read schema %s: %w", schemaPath, err)
+	}
+	if _, err := pool.Exec(string(raw)); err != nil {
+		return fmt.Errorf("exec schema: %w", err)
+	}
+	return nil
+}

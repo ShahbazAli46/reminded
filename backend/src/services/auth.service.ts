@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { config } from '../config/env.js';
 import { pool } from '../config/database.js';
@@ -42,8 +43,8 @@ export class AuthService {
       }
     }
 
-    // Generate random 6-digit code
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate cryptographically random 6-digit code
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
 
     // Store in DB (5 min validity, pre-cleans previous code)
     await OtpModel.createOtp(normalized, otpCode, 5);
@@ -228,5 +229,12 @@ export class AuthService {
       throw new Error('User not found');
     }
     return updated;
+  }
+
+  static async deleteAccount(userId: number): Promise<void> {
+    const deleted = await UserModel.deleteById(userId);
+    if (!deleted) {
+      throw new Error('User not found');
+    }
   }
 }

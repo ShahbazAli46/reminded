@@ -71,8 +71,53 @@ export const TaskListScreen: React.FC = () => {
         ))}
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
-        {REMINDER_FILTERS.map((filter) => <FilterChip key={filter} label={filter} selected={selectedFilter === filter} onPress={() => setSelectedFilter(filter)} />)}
+        {REMINDER_FILTERS.map((filter) => {
+          const count = filter === 'Overdue'
+            ? tasks.filter((t) => t.status !== 'Completed' && t.status !== 'Cancelled' && t.status !== 'Declined' && t.dueAt && new Date(t.dueAt).getTime() < now.getTime()).length
+            : filter === 'Today'
+            ? tasks.filter((t) => {
+                if (t.status === 'Completed' || t.status === 'Cancelled' || t.status === 'Declined' || !t.dueAt) return false;
+                const d = new Date(t.dueAt);
+                const ref = new Date(now);
+                return d.getFullYear() === ref.getFullYear() && d.getMonth() === ref.getMonth() && d.getDate() === ref.getDate();
+              }).length
+            : 0;
+          const label = count > 0 ? `${filter} (${count})` : filter;
+          return <FilterChip key={filter} label={label} selected={selectedFilter === filter} onPress={() => setSelectedFilter(filter)} />;
+        })}
       </ScrollView>
+      {(() => {
+        const overdueCount = tasks.filter((t) => t.status !== 'Completed' && t.status !== 'Cancelled' && t.status !== 'Declined' && t.dueAt && new Date(t.dueAt).getTime() < now.getTime()).length;
+        const todayCount = tasks.filter((t) => {
+          if (t.status === 'Completed' || t.status === 'Cancelled' || t.status === 'Declined' || !t.dueAt) return false;
+          const d = new Date(t.dueAt);
+          const ref = new Date(now);
+          return d.getFullYear() === ref.getFullYear() && d.getMonth() === ref.getMonth() && d.getDate() === ref.getDate();
+        }).length;
+        if (overdueCount === 0 && todayCount === 0) return null;
+        return (
+          <View style={[styles.notice, { borderColor: colors.borderDefault, backgroundColor: colors.bgSurface, justifyContent: 'space-between' }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+              <Ionicons name={overdueCount > 0 ? 'alert-circle-outline' : 'today-outline'} size={18} color={overdueCount > 0 ? colors.textError : colors.primary} />
+              <Text style={[styles.noticeText, { color: colors.textPrimary }]}>
+                {overdueCount > 0 ? `${overdueCount} overdue` : ''}{overdueCount > 0 && todayCount > 0 ? ' · ' : ''}{todayCount > 0 ? `${todayCount} due today` : ''}
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              {overdueCount > 0 && (
+                <TouchableOpacity onPress={() => setSelectedFilter('Overdue')}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: colors.textError }}>Overdue</Text>
+                </TouchableOpacity>
+              )}
+              {todayCount > 0 && (
+                <TouchableOpacity onPress={() => setSelectedFilter('Today')}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary }}>Today</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+        );
+      })()}
       {pendingRequests.length > 0 && <TouchableOpacity style={[styles.notice, { borderColor: colors.borderDefault, backgroundColor: colors.bgSurface }]}
         onPress={() => navigateTo('Requests')} accessibilityRole="button" accessibilityLabel={`Review ${pendingRequests.length} reminder requests`}>
         <Ionicons name="person-add-outline" size={19} color={colors.primary} />

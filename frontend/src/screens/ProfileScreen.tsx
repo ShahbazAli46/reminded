@@ -36,6 +36,7 @@ export const ProfileScreen: React.FC = () => {
     notificationsEnabled,
     toggleNotifications,
     logout,
+    deleteAccount,
     openBlockModal,
   } = useAppStore();
 
@@ -273,6 +274,40 @@ export const ProfileScreen: React.FC = () => {
           <Ionicons name="log-out-outline" size={20} color={colors.textError} style={styles.logoutIcon} />
           <Text style={[styles.logoutText, { color: colors.textError }]}>Log Out</Text>
         </TouchableOpacity>
+
+        {/* Danger Zone: Delete Account */}
+        <View style={{ marginTop: 24, marginBottom: 16 }}>
+          <Text style={{ fontSize: 12, fontWeight: '700', color: colors.textError, textTransform: 'uppercase', letterSpacing: 0.6, marginBottom: 4 }}>
+            Danger Zone
+          </Text>
+          <TouchableOpacity
+            style={[styles.logoutButton, { backgroundColor: 'transparent', borderColor: colors.textError }]}
+            onPress={() => {
+              Alert.alert(
+                'Delete Account',
+                'Are you sure you want to permanently delete your account? All your reminders, messages, and local data will be permanently removed and cannot be recovered.',
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  {
+                    text: 'Delete Account',
+                    style: 'destructive',
+                    onPress: () => {
+                      deleteAccount().catch(() => {
+                        Alert.alert('Error', 'Could not delete your account. Please try again.');
+                      });
+                    },
+                  },
+                ]
+              );
+            }}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Delete account"
+          >
+            <Ionicons name="trash-outline" size={20} color={colors.textError} style={styles.logoutIcon} />
+            <Text style={[styles.logoutText, { color: colors.textError }]}>Delete Account</Text>
+          </TouchableOpacity>
+        </View>
       </ScrollView>
 
       {/* 3. Fixed Bottom Tab Bar */}
