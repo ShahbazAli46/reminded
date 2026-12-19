@@ -1,5 +1,53 @@
 # Reminder++ Project Progress & Roadmap
 
+## Checkpoint for later device testing — November 15, 2026
+
+- Calendar views, compact Home controls, development sample reminders, and multiple-day reminder creation/API changes are saved together for later user testing. Manual acceptance testing is pending.
+- Latest Home layout puts due count, request count, and compact Month / Day / List controls on one row without horizontal scrolling. Empty calendar cells have no borders. Sample reminders are development-only.
+- Earlier TypeScript and focused test results are recorded below; they do not establish physical-device notification delivery or user acceptance of the updated flows.
+
+---
+
+## Multiple-day schedule discoverability — November 15, 2026
+
+- Checked the existing interval editor, create payload, API validation, and local scheduler wiring. The schedule existed below media controls; moved it directly below Date & time and renamed the option Multiple days. Renamed the separate recurrence field Repeat task.
+- Frontend TypeScript, eight interval/offset tests, six API schema/controller tests, and `git diff --check` passed. API tests mock persistence; live database/device delivery and visual interaction were not verified. Metro was not running during this check.
+
+---
+
+## Simplified Home filters — November 13, 2026
+
+- Removed Home's horizontal status tabs and primary List selector. Retained For me / From me and Month / Day.
+- Consolidated statuses, person selection, search, and Reset into one keyboard-friendly scrollable sheet. Search opens the same sheet with input focus; an active-filter count appears on the filter button.
+- Added one overdue notice that opens matching reminders across dates. Status selection and All reminders use the existing list internally, with calendar browsing available through Month / Day. Today remains a date-navigation shortcut.
+- Filters and navigation remain local; sync behavior and backend contracts are unchanged. No visual or device interaction verification was performed.
+- Validation: frontend `npm run typecheck` and `git diff --check` passed.
+
+---
+
+## Interval reminders in Create Reminder — November 13, 2026
+
+- Added an optional Every few days schedule alongside existing short pre-reminders. A positive day interval generates dated rows through the due time, including a final due alert when the interval does not divide evenly.
+- Each row shows its local date/time and relative day label. Earlier/later buttons stay between neighboring calendar dates; the final due row follows the task date. Regenerating adjusted dates requires confirmation, and changed intervals/due dates invalidate the draft until regenerated.
+- Save validates the schedule against the current time and stores positive minute offsets in the existing `remindBefore` field. Local tasks, durable uploads, API persistence, push metadata, and cursor sync reuse their existing transport. No database migration or per-alert task records are needed.
+- The API validates schedule values and timestamps, normalizes equivalent units, and removes duplicate offsets. Supports 29 pre-alerts plus the due alarm; the scheduler skips invalid/zero offsets and avoids duplicate alarms for equivalent values.
+- API contract and limits are documented in `backend/REMINDER_SCHEDULE.md`. Interval alerts apply to this task occurrence; existing task recurrence remains separate.
+- Backend validation: six focused schema/controller tests passed (24 assertions), using a mocked persistence service; backend TypeScript passed. Live database persistence and physical-device alarm delivery are not established by these checks. No browser or screenshot verification was performed.
+- Frontend validation: TypeScript passed; eight focused interval/offset tests passed in America/New_York (including spring/fall DST behavior) and Asia/Karachi. `git diff --check` passed. No device alarm or UI interaction testing was performed.
+
+---
+
+## Month and day calendar views — November 13, 2026
+
+- Added Month / Day / List views to Reminders, opening in Month by default. Existing direction, status, person, and search filters apply to all views.
+- Month dates show filtered reminder counts; tapping a date opens its chronological Day agenda. Added previous/next navigation and a Today shortcut.
+- Calendar grouping uses due timestamps in the viewer's local timezone, with calendar-day arithmetic across month/year and daylight-saving boundaries. Reminders without valid timestamps remain accessible under No date.
+- Reuses task detail, completion, reply counts, and manual refresh. Calendar navigation operates on local tasks and does not change incoming sync triggers or notification schedules.
+- Multiple reminder scheduling is outside this update.
+- Validation: frontend TypeScript check passed; five focused calendar tests passed (18 assertions) in America/New_York, covering date grouping, leap years, month/year navigation, daylight-saving boundaries, and undated reminders. `git diff --check` passed. No browser, screenshot, or device verification was performed.
+
+---
+
 ## Phone sign-in update — October 18, 2026
 
 - Restored phone OTP as the main login path. The animated welcome now has a direct Continue with phone action; the Google/Apple availability dialog was removed.

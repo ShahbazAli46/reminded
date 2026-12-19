@@ -1,13 +1,13 @@
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
 import { x25519 } from '@noble/curves/ed25519';
-import { gcm } from '@noble/ciphers/webcrypto';
+import { gcm } from '@noble/ciphers/aes';
 import { bytesToHex, hexToBytes, utf8ToBytes, bytesToUtf8 } from '@noble/ciphers/utils';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Platform } from 'react-native';
 
-const randomBytes = (length: number): Uint8Array => Crypto.getRandomBytes(length);
+const randomBytes = (length: number): Uint8Array => Crypto.getRandomValues(new Uint8Array(length));
 
 const PRIVATE_KEY_STORAGE_KEY = 'reminder_e2ee_private_key_v1';
 const PUBLIC_KEY_STORAGE_KEY = 'reminder_e2ee_public_key_v1';
@@ -69,7 +69,7 @@ export class CryptoService {
     }
 
     // Generate fresh 32-byte private key
-    const privateKey = x25519.utils.randomPrivateKey();
+    const privateKey = randomBytes(32);
     const publicKeyBytes = x25519.getPublicKey(privateKey);
     const publicKeyHex = bytesToHex(publicKeyBytes);
     const privateKeyHex = bytesToHex(privateKey);
