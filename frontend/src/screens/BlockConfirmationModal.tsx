@@ -15,25 +15,16 @@ export const BlockConfirmationModal: React.FC = () => {
       variant="center"
     >
       <View style={styles.content}>
-        <Text style={styles.title}>Block Hamza Malik?</Text>
+        <Text style={styles.title}>Blocked Contacts</Text>
         <Text style={styles.subtitle}>
-          They will no longer be able to send you reminders or messages. You can unblock them anytime.
+          You haven't blocked any contacts yet. Blocked senders will appear here so you can manage or unblock them anytime.
         </Text>
 
         <View style={styles.buttonRow}>
           <Button
-            title="Cancel"
+            title="Close"
             variant="secondary"
             onPress={closeBlockModal}
-            style={styles.halfBtn}
-          />
-          <View style={{ width: spacing.md }} />
-          <Button
-            title="Block"
-            variant="danger"
-            onPress={() => {
-              closeBlockModal();
-            }}
             style={styles.halfBtn}
           />
         </View>
