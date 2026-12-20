@@ -188,7 +188,7 @@ CREATE TABLE IF NOT EXISTS `task_comments` (
 
 -- Opaque R2 object references. This table contains no media content or filenames.
 CREATE TABLE IF NOT EXISTS `task_media` (
-  `task_id` VARCHAR(64) NOT NULL,
+  `task_id` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `object_id` CHAR(36) NOT NULL,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`task_id`, `object_id`),

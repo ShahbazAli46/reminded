@@ -24,6 +24,7 @@ import (
 	"reminder-backend-go/internal/sync"
 	"reminder-backend-go/internal/task"
 	"reminder-backend-go/internal/utils"
+	"reminder-backend-go/internal/whatsapp"
 )
 
 func main() {
@@ -50,6 +51,8 @@ func main() {
 	}
 
 	fcmSvc := fcm.NewService(pool, cfg)
+	waSvc := whatsapp.NewService("")
+	go waSvc.AutoConnect(context.Background())
 
 	mux := http.NewServeMux()
 	startTime := time.Now()
@@ -75,7 +78,8 @@ func main() {
 		})
 	})
 
-	auth.RegisterRoutes(mux, pool, cfg)
+	auth.RegisterRoutes(mux, pool, cfg, waSvc)
+	whatsapp.RegisterRoutes(mux, cfg, waSvc)
 	contact.RegisterRoutes(mux, pool, cfg)
 	appcontrol.RegisterRoutes(mux, pool, cfg)
 	task.RegisterRoutes(mux, pool, cfg, fcmSvc)

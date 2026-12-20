@@ -1,0 +1,57 @@
+name: Deploy Go Backend
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend-go/**'
+      - '.github/workflows/deploy-go.yml'
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend-go
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.0'
+          cache-dependency-path: backend-go/go.sum
+
+      - name: Ensure dependencies and build Linux binary
+        env:
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          if ! grep -q "go.mau.fi/whatsmeow" go.mod; then
+            go get go.mau.fi/whatsmeow@latest modernc.org/sqlite@latest google.golang.org/protobuf@latest
+          fi
+          go mod tidy
+          go build -o server ./cmd/server
+
+      - name: Deploy binary to Oracle VPS
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$ORACLE_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H "$ORACLE_HOST" >> ~/.ssh/known_hosts
+
+          scp -i ~/.ssh/id_deploy server "$ORACLE_USER@$ORACLE_HOST:~/backend-go/server.new"
+          ssh -i ~/.ssh/id_deploy "$ORACLE_USER@$ORACLE_HOST" '
+            set -e
+            chmod +x ~/backend-go/server.new
+            mv ~/backend-go/server.new ~/backend-go/server
+            sudo systemctl restart reminder-go
+            sudo systemctl is-active reminder-go
+          '

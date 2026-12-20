@@ -8,6 +8,7 @@ bun.lockb
 # Environment Variables & Secrets
 .env
 .env*.local
+*.key
 !.env.example
 
 # Expo & Metro

@@ -55,9 +55,11 @@ func AuthenticateBearerToken(tokenStr, jwtSecret string) (AuthenticatedUser, err
 	}, nil
 }
 
-// RequireUserAuth enforces fail-closed JWT Bearer authentication.
+// RequireUserAuth enforces fail-closed JWT Bearer authentication and per-user rate limiting.
 func RequireUserAuth(jwtSecret string) func(http.Handler) http.Handler {
+	userLimiter := RateLimitByUserOrIP(120, 40)
 	return func(next http.Handler) http.Handler {
+		limited := userLimiter(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authHeader := r.Header.Get("Authorization")
 			if !strings.HasPrefix(authHeader, "Bearer ") {
@@ -73,7 +75,7 @@ func RequireUserAuth(jwtSecret string) func(http.Handler) http.Handler {
 			}
 
 			ctx := context.WithValue(r.Context(), userContextKey, user)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			limited.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }

@@ -173,7 +173,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
     chatSocketRef.current?.setTyping(value.trim().length > 0);
     if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
     if (value.trim()) {
-      typingTimerRef.current = setTimeout(() => chatSocketRef.current?.setTyping(false), 1200);
+      typingTimerRef.current = setTimeout(() => chatSocketRef.current?.setTyping(false), 2500);
     }
   };
 

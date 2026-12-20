@@ -42,7 +42,13 @@ async function toChatMessage(row: Record<string, any>, currentUserId?: number, t
 }
 
 export class ChatSocket {
+  private static readonly TYPING_THROTTLE_MS = 3000;
+  private static readonly TYPING_AUTO_HIDE_MS = 4000;
+
   private socket: WebSocket | null = null;
+  private lastTypingSentAt = 0;
+  private isCurrentlyTyping = false;
+  private remoteTypingTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closedByUser = false;
   private readonly callbacks: ChatSocketCallbacks;
@@ -83,7 +89,19 @@ export class ChatSocket {
             .then((chatMessage) => this.callbacks.onMessage(chatMessage));
         } else if (message.type === 'typing:start' || message.type === 'typing:stop') {
           if (Number(message.userId) !== Number(this.currentUserId)) {
-            this.callbacks.onTyping(message.type === 'typing:start');
+            if (this.remoteTypingTimer) {
+              clearTimeout(this.remoteTypingTimer);
+              this.remoteTypingTimer = null;
+            }
+            if (message.type === 'typing:start') {
+              this.callbacks.onTyping(true);
+              this.remoteTypingTimer = setTimeout(() => {
+                this.remoteTypingTimer = null;
+                this.callbacks.onTyping(false);
+              }, ChatSocket.TYPING_AUTO_HIDE_MS);
+            } else {
+              this.callbacks.onTyping(false);
+            }
           }
         }
       } catch (error) {
@@ -116,15 +134,29 @@ export class ChatSocket {
   }
 
   setTyping(typing: boolean) {
-    if (this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify({ type: typing ? 'typing:start' : 'typing:stop' }));
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
+    if (typing) {
+      const now = Date.now();
+      if (!this.isCurrentlyTyping || now - this.lastTypingSentAt >= ChatSocket.TYPING_THROTTLE_MS) {
+        this.isCurrentlyTyping = true;
+        this.lastTypingSentAt = now;
+        this.socket.send(JSON.stringify({ type: 'typing:start' }));
+      }
+    } else if (this.isCurrentlyTyping) {
+      this.isCurrentlyTyping = false;
+      this.lastTypingSentAt = 0;
+      this.socket.send(JSON.stringify({ type: 'typing:stop' }));
     }
   }
 
   close() {
     this.closedByUser = true;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.remoteTypingTimer) clearTimeout(this.remoteTypingTimer);
     this.reconnectTimer = null;
+    this.remoteTypingTimer = null;
+    this.isCurrentlyTyping = false;
+    this.lastTypingSentAt = 0;
     this.socket?.close();
     this.socket = null;
   }

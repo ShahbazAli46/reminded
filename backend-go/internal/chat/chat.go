@@ -115,10 +115,23 @@ func handleChatWS(w http.ResponseWriter, r *http.Request, pool *sql.DB, cfg *con
 		}
 
 		switch msg.Type {
-		case "typing:start", "typing:stop":
+		case "typing:start":
+			if !client.AllowTyping(2 * time.Second) {
+				continue
+			}
+			hub.Broadcast(taskID, map[string]any{"type": msg.Type, "userId": user.UserID}, client)
+		case "typing:stop":
+			client.ResetTypingThrottle()
 			hub.Broadcast(taskID, map[string]any{"type": msg.Type, "userId": user.UserID}, client)
 		case "typing":
 			isTyping := msg.IsTyping != nil && *msg.IsTyping
+			if isTyping {
+				if !client.AllowTyping(2 * time.Second) {
+					continue
+				}
+			} else {
+				client.ResetTypingThrottle()
+			}
 			hub.Broadcast(taskID, map[string]any{
 				"type":     "typing",
 				"taskId":   taskID,

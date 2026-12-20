@@ -2,14 +2,33 @@ package chat
 
 import (
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
 
 type Client struct {
-	Conn   *websocket.Conn
-	UserID int64
-	mu     sync.Mutex
+	Conn         *websocket.Conn
+	UserID       int64
+	mu           sync.Mutex
+	lastTypingAt time.Time
+}
+
+func (c *Client) AllowTyping(minInterval time.Duration) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	if !c.lastTypingAt.IsZero() && now.Sub(c.lastTypingAt) < minInterval {
+		return false
+	}
+	c.lastTypingAt = now
+	return true
+}
+
+func (c *Client) ResetTypingThrottle() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastTypingAt = time.Time{}
 }
 
 func (c *Client) SendJSON(v any) error {

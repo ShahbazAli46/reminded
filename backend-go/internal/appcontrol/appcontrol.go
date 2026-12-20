@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"reminder-backend-go/internal/config"
@@ -40,16 +41,53 @@ type AppControlRow struct {
 	UpdatedAt            time.Time       `json:"updated_at"`
 }
 
+const appControlCacheTTL = 5 * time.Minute
+
+type appControlCache struct {
+	mu        sync.RWMutex
+	row       *AppControlRow
+	expiresAt time.Time
+}
+
+func (c *appControlCache) get(pool *sql.DB) (*AppControlRow, error) {
+	c.mu.RLock()
+	if c.row != nil && time.Now().Before(c.expiresAt) {
+		row := c.row
+		c.mu.RUnlock()
+		return row, nil
+	}
+	c.mu.RUnlock()
+
+	row, err := getAppControlRow(pool)
+	if err != nil {
+		return nil, err
+	}
+
+	c.mu.Lock()
+	c.row = row
+	c.expiresAt = time.Now().Add(appControlCacheTTL)
+	c.mu.Unlock()
+	return row, nil
+}
+
+func (c *appControlCache) invalidate() {
+	c.mu.Lock()
+	c.row = nil
+	c.expiresAt = time.Time{}
+	c.mu.Unlock()
+}
+
 // RegisterRoutes mounts all /api/v1/app-control endpoints onto mux.
 func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config) {
 	requireAdmin := middleware.RequireAdminAuth(cfg.AdminAPIKey)
+	cache := &appControlCache{}
 
-	mux.HandleFunc("GET /api/v1/app-control", handleCheckStatus(pool))
+	mux.HandleFunc("GET /api/v1/app-control", handleCheckStatus(pool, cache))
 	mux.Handle("GET /api/v1/app-control/admin", requireAdmin(http.HandlerFunc(handleGetAdminConfig(pool))))
-	mux.Handle("POST /api/v1/app-control/admin", requireAdmin(http.HandlerFunc(handleUpdateAdminConfig(pool))))
+	mux.Handle("POST /api/v1/app-control/admin", requireAdmin(http.HandlerFunc(handleUpdateAdminConfig(pool, cache))))
 }
 
-func handleCheckStatus(pool *sql.DB) http.HandlerFunc {
+func handleCheckStatus(pool *sql.DB, cache *appControlCache) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		platform := strings.ToLower(r.URL.Query().Get("platform"))
 		if platform == "" {
@@ -69,7 +107,7 @@ func handleCheckStatus(pool *sql.DB) http.HandlerFunc {
 			bypassKey = r.URL.Query().Get("bypass_key")
 		}
 
-		row, err := getAppControlRow(pool)
+		row, err := cache.get(pool)
 		if err != nil {
 			row = defaultAppControlRow()
 		}
@@ -110,6 +148,13 @@ func handleCheckStatus(pool *sql.DB) http.HandlerFunc {
 			_ = json.Unmarshal(row.FeaturesJSON, &features)
 		}
 
+		updateTitle := row.SoftUpdateTitle
+		updateMessage := row.SoftUpdateMessage
+		if isForce {
+			updateTitle = row.ForceUpdateTitle
+			updateMessage = row.ForceUpdateMessage
+		}
+
 		resp := map[string]any{
 			"maintenance": map[string]any{
 				"active":  isMaintenance,
@@ -123,8 +168,8 @@ func handleCheckStatus(pool *sql.DB) http.HandlerFunc {
 				"current_version":       version,
 				"latest_version":        latestVer,
 				"min_supported_version": minVer,
-				"title":                 row.SoftUpdateTitle,
-				"message":               row.SoftUpdateMessage,
+				"title":                 updateTitle,
+				"message":               updateMessage,
 				"store_url":             storeURL,
 			},
 			"announcement": map[string]any{
@@ -156,7 +201,7 @@ func handleGetAdminConfig(pool *sql.DB) http.HandlerFunc {
 	}
 }
 
-func handleUpdateAdminConfig(pool *sql.DB) http.HandlerFunc {
+func handleUpdateAdminConfig(pool *sql.DB, cache *appControlCache) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -195,9 +240,10 @@ func handleUpdateAdminConfig(pool *sql.DB) http.HandlerFunc {
 				utils.WriteError(w, http.StatusInternalServerError, "Failed to update configuration", nil)
 				return
 			}
+			cache.invalidate()
 		}
 
-		row, err := getAppControlRow(pool)
+		row, err := cache.get(pool)
 		if err != nil {
 			row = defaultAppControlRow()
 		}

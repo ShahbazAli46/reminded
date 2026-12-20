@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"reminder-backend-go/internal/config"
 	"reminder-backend-go/internal/middleware"
 	"reminder-backend-go/internal/utils"
+	"reminder-backend-go/internal/whatsapp"
 )
 
 type User struct {
@@ -58,11 +60,13 @@ type unregisterFcmRequest struct {
 }
 
 // RegisterRoutes mounts all /api/v1/auth endpoints onto mux.
-func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config) {
+func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config, wa *whatsapp.Service) {
 	requireAuth := middleware.RequireUserAuth(cfg.JWTSecret)
+	sendOtpLimit := middleware.RateLimitByIP(20, 10)
+	verifyOtpLimit := middleware.RateLimitByIP(30, 15)
 
-	mux.HandleFunc("POST /api/v1/auth/send-otp", handleSendOTP(pool, cfg))
-	mux.HandleFunc("POST /api/v1/auth/verify-otp", handleVerifyOTP(pool, cfg))
+	mux.Handle("POST /api/v1/auth/send-otp", sendOtpLimit(http.HandlerFunc(handleSendOTP(pool, cfg, wa))))
+	mux.Handle("POST /api/v1/auth/verify-otp", verifyOtpLimit(http.HandlerFunc(handleVerifyOTP(pool, cfg))))
 
 	mux.Handle("POST /api/v1/auth/check-number", requireAuth(http.HandlerFunc(handleCheckNumber(pool))))
 	mux.Handle("POST /api/v1/auth/check-numbers", requireAuth(http.HandlerFunc(handleCheckNumbers(pool))))
@@ -74,7 +78,7 @@ func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config) {
 	mux.Handle("DELETE /api/v1/auth/account", requireAuth(http.HandlerFunc(handleDeleteAccount(pool))))
 }
 
-func handleSendOTP(pool *sql.DB, cfg *config.Config) http.HandlerFunc {
+func handleSendOTP(pool *sql.DB, cfg *config.Config, wa *whatsapp.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req sendOtpRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -122,9 +126,20 @@ func handleSendOTP(pool *sql.DB, cfg *config.Config) http.HandlerFunc {
 			return
 		}
 
+		whatsappSent := false
+		if wa != nil && wa.IsReady() {
+			msg := fmt.Sprintf("Your Reminder++ verification code is: %s\n\nThis code expires in 5 minutes.", otpCode)
+			if _, err := wa.SendMessage(r.Context(), normalized, msg); err != nil {
+				log.Printf("[WhatsApp] Failed to send OTP to %s: %v", normalized, err)
+			} else {
+				whatsappSent = true
+			}
+		}
+
 		data := map[string]any{
 			"phoneNumber":      normalized,
 			"expiresInSeconds": 300,
+			"whatsappSent":     whatsappSent,
 		}
 		if isDev {
 			data["devCode"] = otpCode
