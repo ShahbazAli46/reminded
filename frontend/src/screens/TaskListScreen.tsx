@@ -37,7 +37,19 @@ export const TaskListScreen: React.FC = () => {
     }
   }, [selectedFilter, setSelectedFilter]);
 
-  const segmentTasks = tasks.filter((task) => task.isCreatedByMe === (segmentIndex === 1));
+  const normalizePhoneDigits = (value?: string) => {
+    const digits = (value || '').replace(/\D/g, '');
+    return digits.length > 10 ? digits.slice(-10) : digits;
+  };
+  const myPhone = normalizePhoneDigits(currentUser?.phoneNumber);
+  const isAssignedToMe = (task: typeof tasks[number]) => {
+    if (!task.isCreatedByMe) return true;
+    const assignee = normalizePhoneDigits(task.assigneePhone);
+    return Boolean(myPhone && assignee && myPhone === assignee);
+  };
+  const segmentTasks = tasks.filter((task) =>
+    segmentIndex === 0 ? isAssignedToMe(task) : task.isCreatedByMe
+  );
   const people = [...new Map(segmentTasks.map((task) => {
     const person = reminderPerson(task, contacts);
     return [person.key, person] as const;

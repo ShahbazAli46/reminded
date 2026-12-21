@@ -580,6 +580,12 @@ export const NotificationService = {
 
     _responseListener = Notifications.addNotificationResponseReceivedListener((response) => {
       console.log('👆 [NotificationService] User tapped notification:', response.notification.request.content.title);
+      const data = response.notification.request.content.data as Record<string, any> | undefined;
+      if (data?.taskId) {
+        this.dismissTaskNotifications(String(data.taskId)).catch((err) =>
+          console.warn('[NotificationService] Failed to dismiss sibling task notifications:', err),
+        );
+      }
 
       if (handlers?.onResponse) {
         handlers.onResponse(response);
@@ -589,6 +595,26 @@ export const NotificationService = {
     return () => {
       this.removeNotificationListeners();
     };
+  },
+
+  /**
+   * Dismiss all presented tray notifications belonging to a single taskId,
+   * leaving notifications for all other tasks untouched.
+   */
+  async dismissTaskNotifications(taskId: string): Promise<void> {
+    if (Platform.OS === 'web' || !taskId) return;
+    try {
+      const presented = await Notifications.getPresentedNotificationsAsync();
+      const matching = presented.filter((item) => {
+        const data = item.request.content.data as Record<string, any> | undefined;
+        return data?.taskId !== undefined && String(data.taskId) === String(taskId);
+      });
+      await Promise.allSettled(
+        matching.map((item) => Notifications.dismissNotificationAsync(item.request.identifier)),
+      );
+    } catch (err) {
+      console.warn('[NotificationService] Error dismissing task notifications:', err);
+    }
   },
 
   removeNotificationListeners() {

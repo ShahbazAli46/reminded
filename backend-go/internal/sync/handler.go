@@ -12,11 +12,11 @@ import (
 )
 
 type SyncChange struct {
-	Sequence  uint64          `json:"sequence"`
+	Sequence  string          `json:"sequence"`
 	Entity    string          `json:"entity"`
 	Operation string          `json:"operation"`
 	EntityID  string          `json:"id"`
-	Payload   json.RawMessage `json:"payload,omitempty"`
+	Payload   json.RawMessage `json:"payload"`
 }
 
 type Handler struct {
@@ -38,8 +38,12 @@ func (h *Handler) getDeltaSync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var since uint64
-	if raw := r.URL.Query().Get("since"); raw != "" {
-		if parsed, err := strconv.ParseUint(raw, 10, 64); err == nil {
+	rawCursor := r.URL.Query().Get("cursor")
+	if rawCursor == "" {
+		rawCursor = r.URL.Query().Get("since")
+	}
+	if rawCursor != "" {
+		if parsed, err := strconv.ParseUint(rawCursor, 10, 64); err == nil {
 			since = parsed
 		}
 	}
@@ -80,15 +84,21 @@ func (h *Handler) getDeltaSync(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	changes := make([]SyncChange, 0)
+	nextCursor := since
 	for rows.Next() {
+		var seq uint64
 		var c SyncChange
 		var payloadRaw []byte
-		if err := rows.Scan(&c.Sequence, &c.Entity, &c.Operation, &c.EntityID, &payloadRaw); err != nil {
+		if err := rows.Scan(&seq, &c.Entity, &c.Operation, &c.EntityID, &payloadRaw); err != nil {
 			utils.WriteError(w, http.StatusInternalServerError, "Failed to scan sync change", err.Error())
 			return
 		}
+		c.Sequence = strconv.FormatUint(seq, 10)
+		nextCursor = seq
 		if len(payloadRaw) > 0 {
 			c.Payload = json.RawMessage(payloadRaw)
+		} else {
+			c.Payload = json.RawMessage("null")
 		}
 		changes = append(changes, c)
 	}
@@ -97,16 +107,18 @@ func (h *Handler) getDeltaSync(w http.ResponseWriter, r *http.Request) {
 	if len(changes) > limit {
 		hasMore = true
 		changes = changes[:limit]
+		if parsed, err := strconv.ParseUint(changes[len(changes)-1].Sequence, 10, 64); err == nil {
+			nextCursor = parsed
+		}
+	} else if len(changes) == 0 {
+		nextCursor = since
 	}
 
-	nextCursor := since
-	if len(changes) > 0 {
-		nextCursor = changes[len(changes)-1].Sequence
-	}
-
+	cursorStr := strconv.FormatUint(nextCursor, 10)
 	utils.WriteSuccess(w, http.StatusOK, map[string]any{
 		"initialized":    initialized,
 		"latestSequence": latestSeq,
+		"cursor":         cursorStr,
 		"nextCursor":     nextCursor,
 		"hasMore":        hasMore,
 		"changes":        changes,
