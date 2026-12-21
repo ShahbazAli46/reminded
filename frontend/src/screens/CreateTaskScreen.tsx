@@ -322,6 +322,32 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
         ? 'Every week'
         : 'Every month';
 
+  const normalizeDigits = (val?: string) => {
+    const digits = (val || '').replace(/\D/g, '');
+    return digits.length > 10 ? digits.slice(-10) : digits;
+  };
+  const isMyselfSelected = Boolean(
+    currentUser?.phoneNumber &&
+      selectedContact?.phone &&
+      normalizeDigits(currentUser.phoneNumber) === normalizeDigits(selectedContact.phone),
+  );
+  const toggleMyself = () => {
+    if (isMyselfSelected) {
+      setSelectedContact(null);
+      return;
+    }
+    if (!currentUser?.phoneNumber) return;
+    const displayName = currentUser.name || profileName || 'Myself';
+    setSelectedContact({
+      id: 'self',
+      name: displayName,
+      phone: currentUser.phoneNumber,
+      initials: getInitials(displayName),
+      isRegistered: true,
+      publicKey: currentUser.publicKey,
+    });
+  };
+
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.bgScreen }]}>
       <KeyboardAvoidingView
@@ -349,7 +375,26 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
         >
           {/* Remind Contact Field (clean without invite links) */}
           <View style={styles.fieldHeaderRow}>
-            <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Remind</Text>
+            <Text style={[styles.fieldLabel, { color: colors.textPrimary, marginTop: 0, marginBottom: 0 }]}>Remind</Text>
+            {Boolean(currentUser?.phoneNumber) && (
+              <TouchableOpacity
+                style={styles.myselfToggle}
+                onPress={toggleMyself}
+                activeOpacity={0.7}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: isMyselfSelected }}
+                accessibilityLabel="Assign reminder to myself"
+              >
+                <Ionicons
+                  name={isMyselfSelected ? 'checkbox' : 'square-outline'}
+                  size={20}
+                  color={isMyselfSelected ? colors.primary : colors.textSecondary}
+                />
+                <Text style={[styles.myselfLabel, { color: isMyselfSelected ? colors.primary : colors.textSecondary }]}>
+                  Myself
+                </Text>
+              </TouchableOpacity>
+            )}
           </View>
 
           <TouchableOpacity
@@ -691,8 +736,10 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
 };
 
 const styles = StyleSheet.create({
-  scheduleMode: { minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
+  scheduleMode: { minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, marginRight: spacing.sm, alignItems: 'center', justifyContent: 'center' },
   scheduleHelp: { fontSize: 13, lineHeight: 19, marginBottom: 8 },
+  myselfToggle: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4, paddingLeft: 8 },
+  myselfLabel: { ...typography.subtextBold },
   container: {
     flex: 1,
   },
