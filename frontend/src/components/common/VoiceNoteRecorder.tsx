@@ -5,10 +5,10 @@ import {
   StyleSheet,
   TouchableOpacity,
   Animated,
-  Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Audio } from 'expo-av';
+import { useAppAlert } from './AppAlert';
 import { useTheme } from '../../theme/useTheme';
 import { typography, spacing, radius, shadows } from '../../theme/tokens';
 
@@ -31,6 +31,7 @@ export const VoiceNoteRecorder: React.FC<VoiceNoteRecorderProps> = ({
 }) => {
   const { colors, isDark } = useTheme();
 
+  const showAlert = useAppAlert();
   const [isRecording, setIsRecording] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
@@ -79,7 +80,7 @@ export const VoiceNoteRecorder: React.FC<VoiceNoteRecorderProps> = ({
     try {
       const permission = await Audio.requestPermissionsAsync();
       if (!permission.granted) {
-        Alert.alert('Microphone Access', 'Please allow microphone access to record voice instructions.');
+        showAlert({ icon: 'mic-outline', title: 'Microphone access needed', message: 'Allow microphone access to record a voice note.' });
         return;
       }
 
@@ -101,7 +102,7 @@ export const VoiceNoteRecorder: React.FC<VoiceNoteRecorderProps> = ({
       }, 1000);
     } catch (err) {
       console.warn('Failed to start recording', err);
-      Alert.alert('Recording Error', 'Could not access microphone.');
+      showAlert({ icon: 'mic-off-outline', title: 'Couldn’t start recording', message: 'Check your microphone access and try again.' });
     }
   };
 

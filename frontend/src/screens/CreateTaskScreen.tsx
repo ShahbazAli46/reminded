@@ -6,9 +6,9 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
-  Modal,
   StatusBar,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -19,8 +19,9 @@ import { TextInput } from '../components/common/TextInput';
 import { TextArea } from '../components/common/TextArea';
 import { PriorityLevel } from '../components/common/PriorityTag';
 import * as ImagePicker from 'expo-image-picker';
-import { Image, Alert } from 'react-native';
+import { Image } from 'react-native';
 import { Button } from '../components/common/Button';
+import { useAppAlert } from '../components/common/AppAlert';
 import { Avatar } from '../components/common/Avatar';
 import { ContactPickerSheet } from './ContactPickerSheet';
 import { DateTimePickerModal } from '../components/common/DateTimePickerModal';
@@ -78,9 +79,18 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
   const [intervalDraft, setIntervalDraft] = useState<IntervalReminderDraft | null>(null);
   const [showContactSheet, setShowContactSheet] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
+  const showAlert = useAppAlert();
+  const showExpiredAlert = () => showAlert({
+    icon: 'time-outline',
+    title: 'That time has passed',
+    message: 'Choose a future date and time for your reminder.',
+    confirmLabel: 'Change date & time',
+    onConfirm: () => setShowDatePicker(true),
+  });
   const [showRepeatPicker, setShowRepeatPicker] = useState(false);
   const [repeatPattern, setRepeatPattern] = useState<RepeatPattern>('none');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [keyboardVisible, setKeyboardVisible] = useState(() => Keyboard.isVisible());
 
   // Photo & Scanner state
   const [showPhotoPicker, setShowPhotoPicker] = useState(false);
@@ -98,6 +108,18 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
   // Assignee registration status
   const [isRecipientRegistered, setIsRecipientRegistered] = useState<boolean | null>(null);
   const [recipientPublicKey, setRecipientPublicKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    const show = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
+      () => setKeyboardVisible(true)
+    );
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardVisible(false));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   const handleGoBack = () => {
     setSelectedContact(null);
@@ -151,7 +173,7 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
     setShowPhotoPicker(false);
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
     if (status !== 'granted') {
-      Alert.alert('Permission Required', 'Camera access is required to take pictures of documents.');
+      showAlert({ icon: 'camera-outline', title: 'Camera access needed', message: 'Allow camera access to take pictures of documents.' });
       return;
     }
     const result = await ImagePicker.launchCameraAsync({
@@ -167,7 +189,7 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
     setShowPhotoPicker(false);
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== 'granted') {
-      Alert.alert('Permission Required', 'Gallery access is required to choose an image.');
+      showAlert({ icon: 'images-outline', title: 'Photo access needed', message: 'Allow access to your photos to choose an image.' });
       return;
     }
     const result = await ImagePicker.launchImageLibraryAsync({
@@ -193,18 +215,21 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
 
   const handleCreate = async () => {
     if (!title.trim() || !selectedContact || isSubmitting) return;
+    if (!(scheduledDate.getTime() > Date.now())) {
+      showExpiredAlert();
+      return;
+    }
     let reminderOffsets = selectedRemindBefore;
-    try {
-      if (!Number.isFinite(scheduledDate.getTime()) || scheduledDate.getTime() <= Date.now()) throw new Error('Choose a future due date and time.');
-      if (reminderMode === 'interval') {
+    if (reminderMode === 'interval') {
+      try {
         if (!intervalDraft || intervalDraft.dueAt !== scheduledDate.getTime()) {
           throw new Error('Generate reminder dates for the selected due date before saving.');
         }
         reminderOffsets = intervalReminderOffsets(intervalDraft.dates, scheduledDate);
+      } catch (error) {
+        showAlert({ icon: 'calendar-outline', title: 'Check reminder dates', message: (error as Error).message });
+        return;
       }
-    } catch (error) {
-      Alert.alert('Check reminder dates', (error as Error).message);
-      return;
     }
     setIsSubmitting(true);
     const isSelfAssigned = selectedContact.id === '__self__';
@@ -304,7 +329,7 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
     } catch (err) {
       console.error('Task creation error:', err);
       setIsSubmitting(false);
-      Alert.alert('Could not save reminder', 'Please try again. Your reminder details are still here.');
+      showAlert({ icon: 'alert-circle-outline', title: 'Could not save reminder', message: 'Please try again. Your reminder details are still here.' });
     }
   };
 
@@ -671,15 +696,16 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
 
         </ScrollView>
 
-        {/* Footer Create Button */}
-        <View style={[styles.footer, { backgroundColor: colors.bgCard, borderTopColor: colors.borderDefault }]}>
-          <Button
-            title={isSubmitting ? 'Creating reminder...' : 'Create reminder'}
-            onPress={handleCreate}
-            disabled={!isValid}
-            style={styles.createButton}
-          />
-        </View>
+        {!keyboardVisible && (
+          <View style={[styles.footer, { backgroundColor: colors.bgCard, borderTopColor: colors.borderDefault }]}>
+            <Button
+              title={isSubmitting ? 'Creating reminder...' : 'Create reminder'}
+              onPress={handleCreate}
+              disabled={!isValid}
+              style={styles.createButton}
+            />
+          </View>
+        )}
 
         {/* Contact Picker Sheet Modal */}
         <ContactPickerSheet
@@ -692,8 +718,8 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
           visible={showDatePicker}
           onClose={() => setShowDatePicker(false)}
           onApply={(scheduleText, exactDate) => {
-            if (exactDate.getTime() <= Date.now()) {
-              Alert.alert('Choose a future time', 'Please choose a date and time later than now.');
+            if (!(exactDate.getTime() > Date.now())) {
+              showExpiredAlert();
               return;
             }
             setFormattedDueText(scheduleText);

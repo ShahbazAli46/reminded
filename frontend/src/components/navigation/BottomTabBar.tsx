@@ -8,10 +8,11 @@ export const BottomTabBar: React.FC = () => {
   const { currentScreen, navigateTo, pendingRequests, tasks } = useAppStore();
   const { colors } = useTheme();
   const needsReview = pendingRequests.length + tasks.filter((task) => task.isCreatedByMe && task.status === 'Done, pending confirmation').length;
-  const tabs: { screen: AppScreen; label: string; icon: keyof typeof Ionicons.glyphMap; activeIcon: keyof typeof Ionicons.glyphMap }[] = [
-    { screen: 'TaskList', label: 'Reminders', icon: 'notifications-outline', activeIcon: 'notifications' },
-    { screen: 'Activity', label: 'Activity', icon: 'time-outline', activeIcon: 'time-outline' },
-    { screen: 'Profile', label: 'Profile', icon: 'person-outline', activeIcon: 'person-outline' },
+  const tabs: { screen: AppScreen; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+    { screen: 'TaskList', label: 'Reminders', icon: 'notifications-outline' },
+    { screen: 'Activity', label: 'Activity', icon: 'time-outline' },
+    { screen: 'Profile', label: 'Profile', icon: 'person-outline' },
+    { screen: 'About', label: 'About', icon: 'information-circle-outline' },
   ];
 
   return (
@@ -23,12 +24,11 @@ export const BottomTabBar: React.FC = () => {
           <TouchableOpacity key={tab.screen} onPress={() => navigateTo(tab.screen)} activeOpacity={0.75}
             style={styles.tab} accessibilityRole="tab" accessibilityState={{ selected: active }}
             accessibilityLabel={tab.screen === 'Activity' && needsReview > 0 ? `Activity, ${needsReview} items need your attention` : tab.label}>
-            <View style={styles.icon}>
-              <Ionicons name={active ? tab.activeIcon : tab.icon} size={25} color={color} />
+            <View style={[styles.icon, { backgroundColor: active ? colors.tabActiveBg : 'transparent' }]}>
+              <Ionicons name={tab.icon} size={23} color={color} />
               {tab.screen === 'Activity' && needsReview > 0 && <View style={[styles.dot, { backgroundColor: colors.textError, borderColor: colors.bottomBarBg }]} />}
             </View>
-            <Text style={[styles.label, { color, fontFamily: active ? 'Roboto_700Bold' : 'Roboto_400Regular' }]}>{tab.label}</Text>
-            <View style={[styles.indicator, { backgroundColor: active ? colors.primary : 'transparent' }]} />
+            <Text style={[styles.label, { color, fontFamily: active ? 'Roboto_500Medium' : 'Roboto_400Regular' }]}>{tab.label}</Text>
           </TouchableOpacity>
         );
       })}
@@ -37,10 +37,9 @@ export const BottomTabBar: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  container: { flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingTop: 8, paddingBottom: 6 },
-  tab: { flex: 1, minHeight: 54, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
-  icon: { position: 'relative', alignItems: 'center', justifyContent: 'center' },
-  dot: { position: 'absolute', top: -1, right: -4, width: 9, height: 9, borderRadius: 5, borderWidth: 2 },
-  label: { fontSize: 12, lineHeight: 17, marginTop: 4 },
-  indicator: { width: 32, height: 2, borderRadius: 1, marginTop: 5 },
+  container: { flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 7 },
+  tab: { flex: 1, minHeight: 54, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 2 },
+  icon: { width: 48, height: 30, borderRadius: 15, position: 'relative', alignItems: 'center', justifyContent: 'center' },
+  dot: { position: 'absolute', top: 1, right: 9, width: 8, height: 8, borderRadius: 4, borderWidth: 2 },
+  label: { fontSize: 11, lineHeight: 16, marginTop: 3 },
 });

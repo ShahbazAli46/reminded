@@ -6,12 +6,12 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  Alert,
   Platform,
   StatusBar,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppStore, ReminderRequest } from '../store/useAppStore';
+import { useAppAlert } from '../components/common/AppAlert';
 import { useTheme } from '../theme/useTheme';
 import { Avatar } from '../components/common/Avatar';
 import { PriorityTag } from '../components/common/PriorityTag';
@@ -31,47 +31,44 @@ export const RequestsScreen: React.FC = () => {
   } = useAppStore();
 
   const { colors } = useTheme();
+  const showAlert = useAppAlert();
 
   const displayName = currentUser?.name || profileName || 'Shahbaz Ali';
   const initials = getInitials(displayName);
 
   const handleApprove = (req: ReminderRequest) => {
     approveRequest(req.id);
-    Alert.alert(
-      'Request Approved',
-      `${req.senderName} has been added to your trusted contacts and their reminder is now in your active list.`,
-      [{ text: 'View Reminders', onPress: () => navigateTo('TaskList') }]
-    );
+    showAlert({
+      icon: 'checkmark-circle-outline',
+      title: 'Request approved',
+      message: `${req.senderName} has been added to your trusted contacts and their reminder is now in your active list.`,
+      confirmLabel: 'View reminders',
+      onConfirm: () => navigateTo('TaskList'),
+    });
   };
 
   const handleDecline = (req: ReminderRequest) => {
-    Alert.alert(
-      'Decline Reminder Request',
-      `Decline reminder "${req.taskTitle}" from ${req.senderName}?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Decline',
-          style: 'destructive',
-          onPress: () => declineRequest(req.id),
-        },
-      ]
-    );
+    showAlert({
+      icon: 'close-circle-outline',
+      title: 'Decline reminder request',
+      message: `Decline reminder "${req.taskTitle}" from ${req.senderName}?`,
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Decline',
+      destructive: true,
+      onConfirm: () => declineRequest(req.id),
+    });
   };
 
   const handleBlock = (req: ReminderRequest) => {
-    Alert.alert(
-      'Block Sender',
-      `Are you sure you want to block ${req.senderName} (${req.senderPhone})? They will never be able to send you reminders again.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Block & Report',
-          style: 'destructive',
-          onPress: () => blockRequest(req.id),
-        },
-      ]
-    );
+    showAlert({
+      icon: 'ban-outline',
+      title: 'Block sender',
+      message: `Are you sure you want to block ${req.senderName} (${req.senderPhone})? They will never be able to send you reminders again.`,
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Block & report',
+      destructive: true,
+      onConfirm: () => blockRequest(req.id),
+    });
   };
 
   return (

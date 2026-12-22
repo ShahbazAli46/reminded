@@ -9,7 +9,22 @@ export const REMINDER_GROUPS: ReminderGroup[] = [
   'Overdue', 'Today', 'Upcoming', 'Awaiting confirmation', 'Awaiting acceptance', 'Completed', 'Cancelled', 'Declined',
 ];
 
-export function dueTimestamp(task: TaskItem): number | null {
+export const REMINDER_SEGMENTS = ['All', 'For me', 'From me'] as const;
+export type ReminderSegment = typeof REMINDER_SEGMENTS[number];
+
+export function tasksForSegment(tasks: TaskItem[], segment: ReminderSegment, phone?: string): TaskItem[] {
+  if (segment === 'All') return tasks;
+  const sentToOthers = segment === 'From me';
+  return tasks.filter(task => (reminderDirection(task, phone) === 'outgoing') === sentToOthers);
+}
+
+export function reminderDirection(task: TaskItem, phone?: string): 'incoming' | 'outgoing' | 'personal' {
+  if (!task.isCreatedByMe) return 'incoming';
+  const mine = normalizePhone(phone || task.assignerPhone || '').slice(-10);
+  return mine && normalizePhone(task.assigneePhone || '').slice(-10) === mine ? 'personal' : 'outgoing';
+}
+
+export function dueTimestamp(task: Pick<TaskItem, 'dueAt'>): number | null {
   const value = task.dueAt ? Date.parse(task.dueAt) : NaN;
   return Number.isFinite(value) ? value : null;
 }
@@ -31,7 +46,21 @@ export function reminderGroup(task: TaskItem, now = new Date()): ReminderGroup {
   return 'Upcoming';
 }
 
-export function reminderDueLabel(task: TaskItem, now = new Date()): string {
+export function reminderCountdown(due: number, now: number): string {
+  const delta = due - now;
+  const minutes = delta > 0 ? Math.ceil(delta / 60_000) : Math.floor(-delta / 60_000);
+  if (!minutes) return 'Due now';
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  const duration = days
+    ? [`${days}d`, hours % 24 ? `${hours % 24}h` : ''].join(' ').trim()
+    : hours
+      ? [`${hours}h`, minutes % 60 ? `${minutes % 60}m` : ''].join(' ').trim()
+      : `${minutes} minute${minutes === 1 ? '' : 's'}`;
+  return delta > 0 ? `Due in ${duration}` : `Overdue by ${duration}`;
+}
+
+export function reminderDueLabel(task: Pick<TaskItem, 'dueAt'> & { dueDateText?: string }, now = new Date()): string {
   const timestamp = dueTimestamp(task);
   if (timestamp === null) return task.dueDateText || 'No due date';
   const due = new Date(timestamp);

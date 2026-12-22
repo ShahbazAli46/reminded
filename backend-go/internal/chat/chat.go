@@ -35,10 +35,16 @@ type incomingMessage struct {
 	} `json:"payload,omitempty"`
 }
 
-func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config) {
+func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config, services ...*Service) {
 	hub := NewHub()
+	var service *Service
+	if len(services) > 0 {
+		service = services[0]
+		hub = service.Hub
+		service.RegisterDeliveryRoute(mux, cfg)
+	}
 	mux.Handle("GET /ws/chat/{taskId}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handleChatWS(w, r, pool, cfg, hub)
+		handleChatWS(w, r, pool, cfg, hub, service)
 	}))
 }
 
@@ -67,7 +73,7 @@ func isTaskParticipant(ctx context.Context, pool *sql.DB, taskID string, userID 
 	return true, nil
 }
 
-func handleChatWS(w http.ResponseWriter, r *http.Request, pool *sql.DB, cfg *config.Config, hub *Hub) {
+func handleChatWS(w http.ResponseWriter, r *http.Request, pool *sql.DB, cfg *config.Config, hub *Hub, service *Service) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -172,6 +178,9 @@ func handleChatWS(w http.ResponseWriter, r *http.Request, pool *sql.DB, cfg *con
 				"created_at":             time.Now().UTC().Format(time.RFC3339),
 			}
 			hub.Broadcast(taskID, map[string]any{"type": "chat:message", "data": comment}, nil)
+			if service != nil {
+				service.Committed(taskID, msgID, user.UserID)
+			}
 		default:
 			_ = client.SendJSON(map[string]any{"type": "chat:error", "error": "Invalid chat message"})
 		}

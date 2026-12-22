@@ -9,7 +9,7 @@ import { StorageService } from '../services/storageService';
 import { NotificationService } from '../services/notificationService';
 import { Platform } from 'react-native';
 import { syncUserData, flushPendingMutations } from '../services/syncService';
-import type { ReminderFilter } from '../utils/reminders';
+import type { ReminderFilter, ReminderSegment } from '../utils/reminders';
 
 export type AppScreen =
   | 'Splash'
@@ -22,6 +22,7 @@ export type AppScreen =
   | 'CreateTask'
   | 'WebInvite'
   | 'Profile'
+  | 'About'
   | 'Activity'
   | 'Requests';
 
@@ -51,7 +52,8 @@ interface AppState {
   currentScreen: AppScreen;
   isOffline: boolean;
   setOffline: (offline: boolean) => void;
-  navigateTo: (screen: AppScreen) => void;
+  createTaskDate?: Date;
+  navigateTo: (screen: AppScreen, createTaskDate?: Date) => void;
 
   // Remote App Control & Maintenance
   appControl: {
@@ -106,9 +108,9 @@ interface AppState {
   deleteAccount: () => Promise<void>;
 
   // Dashboard & Task List
-  segmentIndex: number; // 0 = Assigned to me, 1 = Created by me
+  reminderSegment: ReminderSegment;
   selectedFilter: ReminderFilter;
-  setSegmentIndex: (index: number) => void;
+  setReminderSegment: (segment: ReminderSegment) => void;
   setSelectedFilter: (filter: ReminderFilter) => void;
   selectedPersonKey: string | null;
   setSelectedPersonKey: (key: string | null) => void;
@@ -130,8 +132,7 @@ interface AppState {
 
   // Chat Thread
   chatMessages: Record<string, ChatMessage[]>;
-  sendChatMessage: (taskId: string, content: string, type?: 'text' | 'voice' | 'image') => void;
-  receiveChatMessage: (taskId: string, message: ChatMessage) => void;
+  receiveChatMessage: (taskId: string, update: ChatMessage | string) => Promise<void>;
   retryChatMessage: (taskId: string, messageId: string) => void;
 
   // Contacts
@@ -185,7 +186,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ isOffline: offline });
     if (wasOffline && !offline) get().uploadPendingChanges().catch(() => {});
   },
-  navigateTo: (screen) => set({ currentScreen: screen }),
+  navigateTo: (screen, createTaskDate) => set({ currentScreen: screen, createTaskDate }),
 
   // Remote App Control & Maintenance
   appControl: null,
@@ -461,16 +462,15 @@ export const useAppStore = create<AppState>((set, get) => ({
           fcmToken: session.fcmToken || null,
         }));
 
-        // Token registration is independent of downloading reminders.
-        if (notifEnabled) {
-          NotificationService.registerForPushNotifications({ forceSync: false }).then((token) => {
-            if (token) set({ fcmToken: token });
-          }).catch(() => {});
-        }
       }
 
       if (session?.authToken && !session.authToken.startsWith('dev_mock_') && session.currentUser?.id) {
         await StorageService.activateUser(Number(session.currentUser.id));
+        if (session.notificationsEnabled !== false) {
+          NotificationService.registerForPushNotifications().then(token => {
+            if (token && get().authToken === session.authToken) set({ fcmToken: token });
+          }).catch(() => {});
+        }
         const [tasks, chatMessages, pendingRequests] = await Promise.all([
           StorageService.loadLocalTasks(), StorageService.loadLocalChats(), StorageService.loadLocalRequests(),
         ]);
@@ -506,9 +506,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       profileName: '',
       profilePhoto: null,
       tasks: INITIAL_TASKS,
+      showImageViewer: false, activeImageUri: null,
       selectedPersonKey: null,
       selectedFilter: 'All',
-      segmentIndex: 0,
+      reminderSegment: 'All',
       currentScreen: 'Welcome',
       isSyncing: false, syncError: null, chatMessages: INITIAL_CHAT_MESSAGES,
     });
@@ -547,11 +548,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   // Dashboard & Task List
-  segmentIndex: 0,
+  reminderSegment: 'All',
   selectedFilter: 'All',
   selectedPersonKey: null,
   setSelectedPersonKey: (key) => set({ selectedPersonKey: key }),
-  setSegmentIndex: (index) => set({ segmentIndex: index }),
+  setReminderSegment: (reminderSegment) => set({ reminderSegment }),
   setSelectedFilter: (filter) => set({ selectedFilter: filter }),
 
   tasks: INITIAL_TASKS,
@@ -577,7 +578,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     } else await StorageService.upsertLocalTask(newTask);
     if (generation !== StorageService.getAccountGeneration()) return;
     set((state) => ({ tasks: [newTask, ...state.tasks.filter((task) => task.id !== newId)],
-      activeTaskId: newId, currentScreen: 'TaskList', segmentIndex: newTask.isCreatedByMe ? 1 : 0,
+      activeTaskId: newId, currentScreen: 'TaskList', reminderSegment: 'All',
       selectedFilter: 'All', selectedPersonKey: null }));
     NotificationService.scheduleTaskReminders(newTask).catch(() => {});
     get().uploadPendingChanges().catch(() => {});
@@ -681,38 +682,15 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   // Chat Thread
   chatMessages: INITIAL_CHAT_MESSAGES,
-  sendChatMessage: (taskId, content, type = 'text') =>
-    set((state) => {
-      const existing = state.chatMessages[taskId] || [];
-      const newMsg: ChatMessage = {
-        id: `msg-${Date.now()}`,
-        senderId: 'me',
-        senderInitials: 'AK',
-        isMe: true,
-        type,
-        content,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        status: 'sent',
-      };
-      return {
-        chatMessages: {
-          ...state.chatMessages,
-          [taskId]: [...existing, newMsg],
-        },
-      };
-    }),
-
-  receiveChatMessage: (taskId, message) =>
-    set((state) => {
-      const existing = state.chatMessages[taskId] || [];
-      if (existing.some((item) => item.id === message.id)) return state;
-      return {
-        chatMessages: {
-          ...state.chatMessages,
-          [taskId]: [...existing, message],
-        },
-      };
-    }),
+  receiveChatMessage: async (taskId, update) => {
+    const generation = StorageService.getAccountGeneration();
+    const thread = await StorageService.saveChatUpdate(taskId, update);
+    if (generation !== StorageService.getAccountGeneration()) return;
+    set(state => ({ chatMessages: { ...state.chatMessages, [taskId]: thread } }));
+    if (typeof update !== 'string' && !update.isMe && update.type !== 'system') {
+      await NotificationService.flushPendingAcks();
+    }
+  },
 
   retryChatMessage: (taskId, messageId) =>
     set((state) => {
@@ -895,7 +873,11 @@ async function requestSync(download: boolean, retryRejected: boolean): Promise<v
           await NotificationService.flushPendingAcks();
           if (!isCurrent()) return;
           if (fetchChanges) {
-            await syncUserData(currentUser, isCurrent, (data) => { if (isCurrent()) useAppStore.setState(data); });
+            await syncUserData(currentUser, isCurrent, (data, resumedStatuses) => {
+              if (!isCurrent()) return;
+              useAppStore.setState(data);
+              if (resumedStatuses) pendingUpload = true;
+            });
           }
           if (!isCurrent()) return;
           useAppStore.setState({ syncError: uploadFailed ? 'Some changes are waiting to send. Pull down to retry.' : null });

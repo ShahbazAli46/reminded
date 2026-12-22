@@ -25,9 +25,10 @@ import (
 )
 
 type PushNotificationPayload struct {
-	Title string            `json:"title"`
-	Body  string            `json:"body"`
-	Data  map[string]string `json:"data,omitempty"`
+	DataOnly bool              `json:"-"`
+	Title    string            `json:"title"`
+	Body     string            `json:"body"`
+	Data     map[string]string `json:"data,omitempty"`
 }
 
 type NewTaskPushParams struct {
@@ -154,14 +155,13 @@ func (s *Service) getGoogleAccessToken(ctx context.Context) (string, error) {
 	return s.cachedToken, nil
 }
 
-func (s *Service) sendToToken(ctx context.Context, token string, payload PushNotificationPayload, userID int64) {
+func (s *Service) sendToToken(ctx context.Context, token string, payload PushNotificationPayload, userID int64) error {
 	accessToken, err := s.getGoogleAccessToken(ctx)
 	if err != nil {
-		log.Printf("[FCM] OAuth2 error: %v", err)
-		return
+		return fmt.Errorf("fcm OAuth2: %w", err)
 	}
 	if accessToken == "" {
-		return
+		return fmt.Errorf("fcm credentials are not configured")
 	}
 
 	msg := map[string]any{
@@ -178,29 +178,46 @@ func (s *Service) sendToToken(ctx context.Context, token string, payload PushNot
 		},
 	}
 
+	if payload.DataOnly {
+		message := msg["message"].(map[string]any)
+		delete(message, "notification")
+		// Expo SDK 50 Android reads custom application data from the JSON body.
+		data := make(map[string]string, len(payload.Data)+1)
+		for k, v := range payload.Data {
+			data[k] = v
+		}
+		wrapped, _ := json.Marshal(payload.Data)
+		data["body"] = string(wrapped)
+		message["data"] = data
+	}
 	bodyBytes, _ := json.Marshal(msg)
 	endpoint := fmt.Sprintf("https://fcm.googleapis.com/v1/projects/%s/messages:send", s.cfg.Firebase.ProjectID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		log.Printf("[FCM] send error for user %d: %v", userID, err)
-		return
+		return fmt.Errorf("fcm send: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
 		respBody, _ := io.ReadAll(resp.Body)
 		bodyStr := string(respBody)
-		if strings.Contains(bodyStr, "UNREGISTERED") || strings.Contains(bodyStr, "INVALID_ARGUMENT") {
+		log.Printf("[FCM] rejected user=%d type=%s event=%s status=%d", userID, payload.Data["type"], payload.Data["eventId"], resp.StatusCode)
+		if s.pool != nil && strings.Contains(bodyStr, "UNREGISTERED") {
 			_, _ = s.pool.ExecContext(ctx, `DELETE FROM user_devices WHERE user_id = ? AND fcm_token = ?`, userID, token)
 		}
+		return fmt.Errorf("fcm rejected status %d", resp.StatusCode)
 	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		log.Printf("[FCM] accepted user=%d type=%s event=%s", userID, payload.Data["type"], payload.Data["eventId"])
+	}
+	return nil
 }
 
 func (s *Service) SendToUser(ctx context.Context, userID int64, payload PushNotificationPayload) error {
@@ -222,7 +239,9 @@ func (s *Service) SendToUser(ctx context.Context, userID int64, payload PushNoti
 	}
 
 	for _, t := range tokens {
-		s.sendToToken(ctx, t, payload, userID)
+		if err := s.sendToToken(ctx, t, payload, userID); err != nil {
+			return err
+		}
 	}
 	return nil
 }

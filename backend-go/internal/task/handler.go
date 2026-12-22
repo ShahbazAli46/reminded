@@ -7,20 +7,26 @@ import (
 	"strings"
 	"time"
 
+	"reminder-backend-go/internal/chat"
 	"reminder-backend-go/internal/config"
 	"reminder-backend-go/internal/fcm"
+	"reminder-backend-go/internal/media"
 	"reminder-backend-go/internal/middleware"
 	"reminder-backend-go/internal/utils"
 )
 
 type Handler struct {
-	pool   *sql.DB
-	cfg    *config.Config
-	fcmSvc *fcm.Service
+	pool    *sql.DB
+	cfg     *config.Config
+	fcmSvc  *fcm.Service
+	chatSvc *chat.Service
 }
 
-func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config, fcmSvc *fcm.Service) {
+func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config, fcmSvc *fcm.Service, chats ...*chat.Service) {
 	h := &Handler{pool: pool, cfg: cfg, fcmSvc: fcmSvc}
+	if len(chats) > 0 {
+		h.chatSvc = chats[0]
+	}
 	auth := middleware.RequireUserAuth(cfg.JWTSecret)
 
 	for _, prefix := range []string{"/api/v1/tasks", "/api/v1/reminders"} {
@@ -59,16 +65,18 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		ID                          string          `json:"id"`
-		AssigneePhone               string          `json:"assigneePhone"`
-		EncryptedTaskKeyForCreator  string          `json:"encryptedTaskKeyForCreator"`
-		EncryptedTaskKeyForAssignee *string         `json:"encryptedTaskKeyForAssignee"`
-		EncryptedPayload            string          `json:"encryptedPayload"`
-		PayloadIV                   string          `json:"payloadIv"`
-		Priority                    string          `json:"priority"`
-		DueAt                       string          `json:"dueAt"`
-		RemindBefore                json.RawMessage `json:"remindBefore"`
-		RepeatPattern               string          `json:"repeatPattern"`
+		ID                          string            `json:"id"`
+		AssigneePhone               string            `json:"assigneePhone"`
+		MediaObjectIDs              []string          `json:"mediaObjectIds"`
+		MediaUploadProofs           map[string]string `json:"mediaUploadProofs"`
+		EncryptedTaskKeyForCreator  string            `json:"encryptedTaskKeyForCreator"`
+		EncryptedTaskKeyForAssignee *string           `json:"encryptedTaskKeyForAssignee"`
+		EncryptedPayload            string            `json:"encryptedPayload"`
+		PayloadIV                   string            `json:"payloadIv"`
+		Priority                    string            `json:"priority"`
+		DueAt                       string            `json:"dueAt"`
+		RemindBefore                json.RawMessage   `json:"remindBefore"`
+		RepeatPattern               string            `json:"repeatPattern"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		utils.WriteError(w, http.StatusBadRequest, "Invalid request body", err.Error())
@@ -76,6 +84,16 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.AssigneePhone == "" || body.EncryptedTaskKeyForCreator == "" || body.EncryptedPayload == "" || body.PayloadIV == "" || body.DueAt == "" {
 		utils.WriteError(w, http.StatusBadRequest, "Missing required encrypted task fields", nil)
+		return
+	}
+
+	// Older clients did not receive upload proofs. Preserve task creation for
+	// their queued requests, without granting access to unverified objects.
+	if body.MediaUploadProofs == nil {
+		body.MediaObjectIDs = nil
+	}
+	if !media.ValidUploads(h.cfg.JWTSecret, user.UserID, body.MediaObjectIDs, body.MediaUploadProofs) {
+		utils.WriteError(w, http.StatusBadRequest, "Invalid media upload references", nil)
 		return
 	}
 
@@ -107,7 +125,13 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		remindArg = string(body.RemindBefore)
 	}
 
-	_, err = h.pool.ExecContext(r.Context(),
+	tx, err := h.pool.BeginTx(r.Context(), nil)
+	if err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to start task creation", nil)
+		return
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(r.Context(),
 		`INSERT INTO tasks (
 			id, creator_id, assignee_phone, assignee_id,
 			encrypted_task_key_for_creator, encrypted_task_key_for_assignee,
@@ -119,6 +143,15 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		utils.WriteError(w, http.StatusInternalServerError, "Failed to create task", err.Error())
+		return
+	}
+
+	if err := media.RegisterTaskMedia(r.Context(), tx, taskID, body.MediaObjectIDs); err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to link task media", nil)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to commit task", nil)
 		return
 	}
 
@@ -374,5 +407,13 @@ func (h *Handler) postComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.chatSvc != nil {
+		h.chatSvc.Hub.Broadcast(taskID, map[string]any{"type": "chat:message", "data": map[string]any{
+			"id": commentID, "task_id": taskID, "sender_id": user.UserID, "message_type": msgType,
+			"encrypted_content": body.EncryptedContent, "content_iv": body.ContentIV,
+			"voice_duration_seconds": body.VoiceDurationSeconds, "read_state": "sent", "created_at": time.Now().UTC().Format(time.RFC3339),
+		}}, nil)
+		h.chatSvc.Committed(taskID, commentID, user.UserID)
+	}
 	utils.WriteSuccess(w, http.StatusCreated, map[string]any{"id": commentID, "taskId": taskID}, "Comment posted", nil)
 }

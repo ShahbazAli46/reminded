@@ -9,7 +9,7 @@
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#5B61D6"
+      "backgroundColor": "#0F766E"
     },
     "platforms": ["ios", "android", "web"],
     "ios": {
@@ -24,7 +24,7 @@
       ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#5B61D6"
+        "backgroundColor": "#0F766E"
       }
     },
     "plugins": [
@@ -32,7 +32,7 @@
         "expo-notifications",
         {
           "icon": "./assets/icon.png",
-          "color": "#5B61D6"
+          "color": "#0F766E"
         }
       ]
     ]

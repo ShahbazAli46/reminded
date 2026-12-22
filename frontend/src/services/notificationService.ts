@@ -113,12 +113,21 @@ export const NotificationService = {
       try {
         await Notifications.setNotificationChannelAsync('reminders', {
           name: 'Reminders & Tasks',
-          description: 'High-priority alerts for incoming tasks, deadlines, and messages',
+          description: 'High-priority alerts for incoming tasks and deadlines',
           importance: Notifications.AndroidImportance.MAX,
           vibrationPattern: [0, 250, 250, 250],
-          lightColor: '#5B61D6',
+          lightColor: '#0F766E',
           sound: 'default',
           enableVibrate: true,
+          showBadge: true,
+        });
+        await Notifications.setNotificationChannelAsync('chat-messages', {
+          name: 'Chat messages',
+          description: 'Text and voice replies to shared reminders',
+          importance: Notifications.AndroidImportance.HIGH,
+          sound: 'default',
+          enableVibrate: true,
+          vibrationPattern: [0, 180, 100, 180],
           showBadge: true,
         });
       } catch (err) {
@@ -160,29 +169,10 @@ export const NotificationService = {
         return null;
       }
 
-      let pushToken: string | null = null;
-      try {
-        const deviceTokenResult = await Notifications.getDevicePushTokenAsync();
-        if (deviceTokenResult && deviceTokenResult.data) {
-          pushToken =
-            typeof deviceTokenResult.data === 'string'
-              ? deviceTokenResult.data
-              : JSON.stringify(deviceTokenResult.data);
-        }
-      } catch {
-        try {
-          const expoTokenResult = await Notifications.getExpoPushTokenAsync();
-          if (expoTokenResult && expoTokenResult.data) {
-            pushToken = expoTokenResult.data;
-          }
-        } catch {
-          pushToken = `dev_fcm_${Platform.OS}_${Date.now()}`;
-        }
-      }
-
-      if (!pushToken) {
-        pushToken = `fcm_${Platform.OS}_${Date.now()}`;
-      }
+      const generation = StorageService.getAccountGeneration();
+      const nativeToken = await Notifications.getDevicePushTokenAsync();
+      const pushToken = nativeToken?.data;
+      if (typeof pushToken !== 'string' || !pushToken || generation !== StorageService.getAccountGeneration()) return null;
 
       _cachedFcmToken = pushToken;
 
@@ -199,9 +189,9 @@ export const NotificationService = {
 
       console.log('🔄 [NotificationService] Syncing new/updated FCM token to backend...');
       const platformName = Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web';
-      await api.registerFcmToken(pushToken, platformName).catch((apiErr) => {
-        console.warn('[NotificationService] Backend FCM sync note:', apiErr.message);
-      });
+      if (generation !== StorageService.getAccountGeneration()) return null;
+      const response = await api.registerFcmToken(pushToken, platformName);
+      if (!response?.success || generation !== StorageService.getAccountGeneration()) return null;
 
       await StorageService.saveSession({ lastSyncedFcmToken: pushToken });
       console.log('✅ [NotificationService] FCM token synced with server successfully.');
@@ -488,6 +478,18 @@ export const NotificationService = {
   async flushPendingAcks(): Promise<void> {
     try {
       const generation = StorageService.getAccountGeneration();
+      const chatAcks = await StorageService.loadCommentAcks();
+      for (const { taskId, commentId } of chatAcks) {
+        if (generation !== StorageService.getAccountGeneration()) return;
+        try {
+          const response = await api.ackCommentDelivered(taskId, commentId);
+          if (generation !== StorageService.getAccountGeneration()) return;
+          if (response?.success && response.data?.commentId === commentId) {
+            await StorageService.finishCommentAck(taskId, commentId);
+          }
+        } catch { /* Retain the receipt for the next upload. */ }
+      }
+      if (generation !== StorageService.getAccountGeneration()) return;
       const pending = await StorageService.loadPendingAcks();
       const entries = Object.entries(pending);
       if (entries.length === 0) return;
@@ -566,7 +568,9 @@ export const NotificationService = {
       }
 
       if (handlers?.onReceived) {
-        handlers.onReceived(notification);
+        Promise.resolve(handlers.onReceived(notification)).catch((err) =>
+          console.warn('[NotificationService] Received notification handler failed:', err),
+        );
       }
     });
 

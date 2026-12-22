@@ -19,6 +19,7 @@ import { TaskDetailScreen } from '../screens/TaskDetailScreen';
 import { CreateTaskScreen } from '../screens/CreateTaskScreen';
 import { WebInvitePage } from '../screens/WebInvitePage';
 import { ProfileScreen } from '../screens/ProfileScreen';
+import { AboutScreen } from '../screens/AboutScreen';
 import { RequestsScreen } from '../screens/RequestsScreen';
 import { ActivityScreen } from '../screens/ActivityScreen';
 import { IncomingRequestModal } from '../screens/IncomingRequestModal';
@@ -81,7 +82,7 @@ export const AppNavigator: React.FC = () => {
         handleDismissPushed();
         return true;
       }
-      if (currentScreen === 'Requests' || currentScreen === 'Activity' || currentScreen === 'Profile' || currentScreen === 'WebInvite') {
+      if (currentScreen === 'Requests' || currentScreen === 'Activity' || currentScreen === 'Profile' || currentScreen === 'About' || currentScreen === 'WebInvite') {
         navigateTo('TaskList');
         return true;
       }
@@ -165,6 +166,8 @@ export const AppNavigator: React.FC = () => {
         return <ActivityScreen />;
       case 'Profile':
         return <ProfileScreen />;
+      case 'About':
+        return <AboutScreen />;
       case 'WebInvite':
         return <WebInvitePage />;
       default:

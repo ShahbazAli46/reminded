@@ -82,10 +82,11 @@ func main() {
 	whatsapp.RegisterRoutes(mux, cfg, waSvc)
 	contact.RegisterRoutes(mux, pool, cfg)
 	appcontrol.RegisterRoutes(mux, pool, cfg)
-	task.RegisterRoutes(mux, pool, cfg, fcmSvc)
+	chatSvc := chat.NewService(pool, fcmSvc)
+	task.RegisterRoutes(mux, pool, cfg, fcmSvc, chatSvc)
 	sync.RegisterRoutes(mux, pool, cfg)
 	media.RegisterRoutes(mux, pool, cfg)
-	chat.RegisterRoutes(mux, pool, cfg)
+	chat.RegisterRoutes(mux, pool, cfg, chatSvc)
 
 	handler := middleware.CORS(cfg.CORSOrigins)(mux)
 

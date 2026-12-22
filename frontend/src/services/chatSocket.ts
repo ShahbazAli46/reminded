@@ -1,39 +1,40 @@
 import { api } from './apiClient';
+import { cacheVoiceReply } from './voiceReply';
 import { CryptoService } from './cryptoService';
 import type { ChatMessage } from '../components/chat/ChatBubble';
 
 type ChatSocketEvent =
   | { type: 'chat:ready'; taskId: string }
+  | { type: 'chat:delivered'; taskId: string; commentId: string }
+  | { type: 'chat:notify'; taskId: string; commentId: string; recipientId: string }
   | { type: 'chat:message'; data: Record<string, any> }
   | { type: 'typing:start' | 'typing:stop'; userId: number }
   | { type: 'chat:error'; error: string };
 
 interface ChatSocketCallbacks {
-  onMessage: (message: ChatMessage) => void;
+  onMessage: (message: ChatMessage) => Promise<void>;
+  onDelivered: (commentId: string) => Promise<void>;
+  onNotify: (event: Extract<ChatSocketEvent, { type: 'chat:notify' }>) => Promise<void>;
   onTyping: (typing: boolean) => void;
 }
 
-async function toChatMessage(row: Record<string, any>, currentUserId?: number, taskKey?: Uint8Array): Promise<ChatMessage> {
+export async function toChatMessage(row: Record<string, any>, currentUserId?: number, taskKey?: Uint8Array): Promise<ChatMessage> {
   const senderId = String(row.sender_id ?? row.senderId ?? '');
   const senderName = row.sender_name || row.senderName || 'Contact';
   const createdAt = row.created_at ? new Date(row.created_at) : new Date();
-  let content = row.encrypted_content || row.encryptedContent;
-  if (row.content_iv && taskKey) {
-    try {
-      content = await CryptoService.decryptText(content, row.content_iv, taskKey);
-    } catch {
-      content = 'Encrypted message unavailable on this device';
-    }
-  } else if (row.message_type === 'text' || row.messageType === 'text') {
-    content = 'Encrypted message unavailable on this device';
-  }
+  const ciphertext = row.encrypted_content || row.encryptedContent;
+  if (!taskKey || !row.content_iv || !ciphertext) throw new Error('Missing encrypted chat content');
+  const plaintext = await CryptoService.decryptText(ciphertext, row.content_iv, taskKey);
+  const content = (row.message_type || row.messageType) === 'voice' && plaintext.startsWith('{')
+    ? await cacheVoiceReply(row.task_id || row.taskId, ciphertext, row.content_iv, plaintext)
+    : plaintext;
 
   return {
     id: String(row.id),
     senderId,
     senderInitials: senderName.split(/\s+/).map((part: string) => part[0]).join('').slice(0, 2).toUpperCase(),
     isMe: Number(senderId) === Number(currentUserId),
-    type: row.message_type || row.messageType || 'text',
+    type: row.is_system ? 'system' : row.message_type || row.messageType || 'text',
     content,
     voiceDuration: row.voice_duration_seconds ? `${row.voice_duration_seconds}s` : undefined,
     timestamp: createdAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -81,12 +82,27 @@ export class ChatSocket {
       : new WebSocketConstructor(url);
     this.socket = socket;
 
+    // A receipt can arrive while the sender's echo is still being decrypted.
+    let events = Promise.resolve();
     socket.onmessage = (event) => {
+      if (socket !== this.socket) return;
       try {
         const message = JSON.parse(event.data) as ChatSocketEvent;
         if (message.type === 'chat:message') {
-          void toChatMessage(message.data, this.currentUserId, this.taskKey)
-            .then((chatMessage) => this.callbacks.onMessage(chatMessage));
+          events = events.then(async () => {
+            const chatMessage = await toChatMessage(message.data, this.currentUserId, this.taskKey);
+            if (api.getToken() === token) await this.callbacks.onMessage(chatMessage);
+          }).catch(error => console.warn('Could not save chat message', error));
+        } else if (message.type === 'chat:notify' && message.taskId === this.taskId && message.commentId
+          && message.recipientId === String(this.currentUserId)) {
+          // Wait for the preceding message to be saved before presenting its alert.
+          events = events.then(async () => {
+            if (api.getToken() === token) await this.callbacks.onNotify(message);
+          }).catch(error => console.warn('Could not display chat notification', error));
+        } else if (message.type === 'chat:delivered' && message.taskId === this.taskId && message.commentId) {
+          events = events.then(async () => {
+            if (api.getToken() === token) await this.callbacks.onDelivered(message.commentId);
+          }).catch(error => console.warn('Could not save delivery receipt', error));
         } else if (message.type === 'typing:start' || message.type === 'typing:stop') {
           if (Number(message.userId) !== Number(this.currentUserId)) {
             if (this.remoteTypingTimer) {

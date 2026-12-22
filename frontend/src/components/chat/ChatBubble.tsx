@@ -28,9 +28,10 @@ export interface ChatMessage {
 
 interface ChatBubbleProps {
   message: ChatMessage;
+  taskId: string;
 }
 
-export const ChatBubble: React.FC<ChatBubbleProps> = ({ message }) => {
+export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId }) => {
   if (message.type === 'system') {
     return (
       <View style={styles.systemContainer}>
@@ -61,7 +62,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message }) => {
               <AudioPlayer 
                 audioUrl={message.content || ''} 
                 durationText={message.voiceDuration || 'Voice Note'} 
-                color="#FFFFFF"
+                voiceTaskId={taskId}
               />
             </View>
           )}
@@ -109,6 +110,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message }) => {
               <View style={styles.timeCheckRow}>
                 <Text style={styles.statusText}>{message.timestamp}</Text>
                 <Ionicons
+                  accessibilityLabel={message.status === 'read' ? 'Read' : message.status === 'delivered' ? 'Delivered' : 'Sent'}
                   name={
                     message.status === 'read' || message.status === 'delivered'
                       ? 'checkmark-done'
@@ -141,7 +143,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message }) => {
               <AudioPlayer 
                 audioUrl={message.content || ''} 
                 durationText={message.voiceDuration || 'Voice Note'} 
-                color={colors.primary}
+                voiceTaskId={taskId}
               />
             </View>
           )}

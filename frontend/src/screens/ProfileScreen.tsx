@@ -7,7 +7,6 @@ import {
   ScrollView,
   TouchableOpacity,
   Switch,
-  Alert,
   Modal,
   Platform,
   StatusBar,
@@ -15,6 +14,7 @@ import {
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppStore } from '../store/useAppStore';
+import { useAppAlert } from '../components/common/AppAlert';
 import { useTheme } from '../theme/useTheme';
 import { Avatar } from '../components/common/Avatar';
 import { TextInput } from '../components/common/TextInput';
@@ -41,6 +41,7 @@ export const ProfileScreen: React.FC = () => {
   } = useAppStore();
 
   const { colors } = useTheme();
+  const showAlert = useAppAlert();
 
   const [isEditingName, setIsEditingName] = useState(false);
   const [editedName, setEditedName] = useState(profileName);
@@ -56,7 +57,7 @@ export const ProfileScreen: React.FC = () => {
     setShowPhotoModal(false);
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
     if (status !== 'granted') {
-      Alert.alert('Permission Denied', 'Camera permission is required to take a photo.');
+      showAlert({ icon: 'camera-outline', title: 'Camera access needed', message: 'Allow camera access to take a profile photo.' });
       return;
     }
     const result = await ImagePicker.launchCameraAsync({
@@ -73,7 +74,7 @@ export const ProfileScreen: React.FC = () => {
     setShowPhotoModal(false);
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== 'granted') {
-      Alert.alert('Permission Denied', 'Gallery permission is required to select a photo.');
+      showAlert({ icon: 'images-outline', title: 'Photo access needed', message: 'Allow access to your photos to choose a profile picture.' });
       return;
     }
     const result = await ImagePicker.launchImageLibraryAsync({
@@ -101,18 +102,15 @@ export const ProfileScreen: React.FC = () => {
   };
 
   const handleLogoutPress = () => {
-    Alert.alert(
-      'Log Out',
-      'Are you sure you want to log out from this device? Your local session will be closed.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Log Out',
-          style: 'destructive',
-          onPress: () => logout(),
-        },
-      ]
-    );
+    showAlert({
+      icon: 'log-out-outline',
+      title: 'Log out',
+      message: 'Are you sure you want to log out from this device? Your local session will be closed.',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Log out',
+      destructive: true,
+      onConfirm: () => logout(),
+    });
   };
 
   const rawPhone = currentUser?.phoneNumber || phoneNumber || '';
@@ -283,22 +281,19 @@ export const ProfileScreen: React.FC = () => {
           <TouchableOpacity
             style={[styles.logoutButton, { backgroundColor: 'transparent', borderColor: colors.textError }]}
             onPress={() => {
-              Alert.alert(
-                'Delete Account',
-                'Are you sure you want to permanently delete your account? All your reminders, messages, and local data will be permanently removed and cannot be recovered.',
-                [
-                  { text: 'Cancel', style: 'cancel' },
-                  {
-                    text: 'Delete Account',
-                    style: 'destructive',
-                    onPress: () => {
-                      deleteAccount().catch(() => {
-                        Alert.alert('Error', 'Could not delete your account. Please try again.');
-                      });
-                    },
-                  },
-                ]
-              );
+              showAlert({
+                icon: 'trash-outline',
+                title: 'Delete account',
+                message: 'Are you sure you want to permanently delete your account? All your reminders, messages, and local data will be permanently removed and cannot be recovered.',
+                cancelLabel: 'Cancel',
+                confirmLabel: 'Delete account',
+                destructive: true,
+                onConfirm: () => {
+                  deleteAccount().catch(() => {
+                    showAlert({ icon: 'alert-circle-outline', title: 'Couldn’t delete account', message: 'Please try again.' });
+                  });
+                },
+              });
             }}
             activeOpacity={0.8}
             accessibilityRole="button"

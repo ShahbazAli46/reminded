@@ -85,3 +85,18 @@ func (h *Hub) Broadcast(taskID string, message any, except *Client) {
 		_ = c.SendJSON(message)
 	}
 }
+
+// BroadcastUser sends receipts only to the account that sent the message.
+func (h *Hub) BroadcastUser(taskID string, userID int64, message any) {
+	h.mu.RLock()
+	var targets []*Client
+	for client := range h.rooms[taskID] {
+		if client.UserID == userID {
+			targets = append(targets, client)
+		}
+	}
+	h.mu.RUnlock()
+	for _, client := range targets {
+		_ = client.SendJSON(message)
+	}
+}

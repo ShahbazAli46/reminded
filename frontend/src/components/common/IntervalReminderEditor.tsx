@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { useAppAlert } from './AppAlert';
 import { useTheme } from '../../theme/useTheme';
 import { canMoveReminder, generateIntervalReminders, intervalReminderOffsets, reminderDayLabel, shiftReminderDay } from '../../utils/intervalReminders';
 
@@ -8,6 +9,7 @@ interface Props { due: Date; onChange: (value: IntervalReminderDraft | null) => 
 
 export const IntervalReminderEditor: React.FC<Props> = ({ due, onChange }) => {
   const { colors } = useTheme();
+  const showAlert = useAppAlert();
   const [interval, setInterval] = useState('5');
   const [dates, setDates] = useState<Date[]>([]);
   const [adjusted, setAdjusted] = useState(false);
@@ -29,13 +31,19 @@ export const IntervalReminderEditor: React.FC<Props> = ({ due, onChange }) => {
         setAdjusted(false); setError(''); onChange({ dueAt: due.getTime(), dates: next });
       } catch (err) { setError((err as Error).message); onChange(null); }
     };
-    if (adjusted) Alert.alert('Reset adjusted dates?', 'Generating again replaces the reminder dates you changed.', [
-      { text: 'Keep dates', style: 'cancel', onPress: () => {
+    if (adjusted) showAlert({
+      icon: 'refresh-outline',
+      title: 'Reset adjusted dates?',
+      message: 'Generating again replaces the reminder dates you changed.',
+      cancelLabel: 'Keep dates',
+      onCancel: () => {
         if (generatedDue === due.getTime()) {
           setInterval(generatedInterval); setError(''); onChange({ dueAt: generatedDue, dates });
         }
-      } }, { text: 'Reset dates', onPress: apply },
-    ]);
+      },
+      confirmLabel: 'Reset dates',
+      onConfirm: apply,
+    });
     else apply();
   };
   const changeInterval = (value: string) => { setInterval(value); onChange(null); setError('Generate dates to apply this interval.'); };

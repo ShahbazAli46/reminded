@@ -26,7 +26,7 @@ func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config) {
 	auth := middleware.RequireUserAuth(cfg.JWTSecret)
 
 	mux.Handle("POST /api/v1/media/upload-url", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handleCreateUploadURL(w, r, pool, r2)
+		handleCreateUploadURL(w, r, pool, r2, cfg.JWTSecret)
 	})))
 	mux.Handle("GET /api/v1/media/{objectId}/download-url", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handleCreateDownloadURL(w, r, pool, r2)
@@ -52,7 +52,7 @@ func isTaskParticipant(ctx context.Context, pool *sql.DB, taskID string, userID 
 	return true, nil
 }
 
-func handleCreateUploadURL(w http.ResponseWriter, r *http.Request, pool *sql.DB, r2 *R2Service) {
+func handleCreateUploadURL(w http.ResponseWriter, r *http.Request, pool *sql.DB, r2 *R2Service, secret string) {
 	user, ok := middleware.UserFromContext(r.Context())
 	if !ok {
 		utils.WriteError(w, http.StatusUnauthorized, "Unauthorized", nil)
@@ -92,7 +92,10 @@ func handleCreateUploadURL(w http.ResponseWriter, r *http.Request, pool *sql.DB,
 		utils.WriteError(w, status, err.Error(), nil)
 		return
 	}
-	utils.WriteSuccess(w, http.StatusCreated, upload, "", nil)
+	utils.WriteSuccess(w, http.StatusCreated, struct {
+		*PresignedUpload
+		Proof string `json:"uploadProof"`
+	}{upload, uploadProof(secret, user.UserID, upload.ObjectID)}, "", nil)
 }
 
 func handleCreateDownloadURL(w http.ResponseWriter, r *http.Request, pool *sql.DB, r2 *R2Service) {

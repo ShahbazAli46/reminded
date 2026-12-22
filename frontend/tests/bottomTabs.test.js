@@ -1,0 +1,35 @@
+import { expect, mock, test } from 'bun:test';
+
+const state = {
+  currentScreen: 'TaskList', tasks: [], pendingRequests: [],
+  navigateTo: screen => { state.currentScreen = screen; },
+};
+mock.module('react-native', () => ({
+  StyleSheet: { create: styles => styles, hairlineWidth: 1 }, Platform: { OS: 'android' },
+  StatusBar: { currentHeight: 24 }, View: 'View', Text: 'Text', TouchableOpacity: 'TouchableOpacity',
+  ScrollView: 'ScrollView', SafeAreaView: 'SafeAreaView', useColorScheme: () => 'light',
+}));
+mock.module('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+mock.module('../src/store/useAppStore', () => ({ useAppStore: () => state }));
+const { BottomTabBar } = await import('../src/components/navigation/BottomTabBar');
+const { AboutScreen } = await import('../src/screens/AboutScreen');
+const tabs = () => BottomTabBar().props.children.map(item => item.props);
+
+test('each tab opens its screen and only the current tab is selected', () => {
+  const screens = ['TaskList', 'Activity', 'Profile', 'About'];
+  expect(tabs().map(tab => tab.accessibilityLabel)).toEqual(['Reminders', 'Activity', 'Profile', 'About']);
+  screens.forEach((screen, index) => {
+    tabs()[index].onPress();
+    expect(state.currentScreen).toBe(screen);
+    expect(tabs().map(tab => tab.accessibilityState.selected)).toEqual(screens.map(item => item === screen));
+  });
+  expect(AboutScreen().props.children.at(-1).type).toBe(BottomTabBar);
+});
+
+test('requests still highlight Activity and announce items needing review', () => {
+  state.currentScreen = 'Requests';
+  state.pendingRequests = [{ id: 'request' }];
+  state.tasks = [{ isCreatedByMe: true, status: 'Done, pending confirmation' }];
+  expect(tabs()[1].accessibilityState.selected).toBe(true);
+  expect(tabs()[1].accessibilityLabel).toContain('2 items');
+});

@@ -10,6 +10,8 @@ Incoming task pushes are provisional and must identify the verified account's as
 
 New reminder creation, status changes and responses to synced contact requests are saved in a durable upload queue. Creation uses the same task ID locally and remotely, with backend idempotent retries. Network failures retain jobs. Rejected jobs remain recorded, do not block independent uploads, and are retried by a forced sync; the home screen shows a retry notice. Pending status/contact changes remain overlaid while server pages are applied. Delivery/read acknowledgements have a separate durable monotonic queue.
 
+If a status update gets an explicit “Task not found” response (400 or 404) and no creation is queued for that reminder, the app keeps the latest status locally. Refresh skips that update until the server sends the reminder again. A new local status replaces the deferred one. Other rejected updates still show the retry notice.
+
 ## Rollout and limits
 
 - Deploy the cursor-aware backend and its schema changes together with this app. See `../backend/CURSOR_SYNC.md`. Database changes have not been applied by this implementation session.

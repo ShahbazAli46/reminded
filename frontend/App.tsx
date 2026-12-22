@@ -16,6 +16,7 @@ import {
   Roboto_500Medium,
   Roboto_700Bold,
 } from '@expo-google-fonts/roboto';
+import { AppAlertProvider } from './src/components/common/AppAlert';
 import { AppNavigator } from './src/navigation/AppNavigator';
 import { useAppStore } from './src/store/useAppStore';
 import { LocalDatabase } from './src/services/localDatabase';
@@ -83,14 +84,14 @@ export default function App() {
           const store = useAppStore.getState();
           store.uploadPendingChanges().catch(() => {});
           NotificationService.reconcileDueAlarms(store.tasks).catch(() => {});
-        });
+        }).catch((error) => console.warn('[App] Session refresh failed:', error));
       }
     });
     const unsubscribeNetwork = NetInfo.addEventListener((network) => {
       if (network.isConnected === null) return;
       ready.then(() => {
         if (!disposed) useAppStore.getState().setOffline(network.isConnected === false || network.isInternetReachable === false);
-      });
+      }).catch((error) => console.warn('[App] Network session check failed:', error));
     });
     const unsubscribeNotifications = NotificationService.setupNotificationListeners({
       onReceived: async (notification) => {
@@ -133,8 +134,10 @@ export default function App() {
   return (
     <View style={[styles.appContainer, { backgroundColor: isDark ? '#0B141A' : '#FFFFFF' }]}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
-      <AppNavigator />
-      <IncomingTaskToast />
+      <AppAlertProvider>
+        <AppNavigator />
+        <IncomingTaskToast />
+      </AppAlertProvider>
     </View>
   );
 }

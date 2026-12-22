@@ -1,4 +1,5 @@
 import { api } from './apiClient';
+import { cacheVoiceReply } from './voiceReply';
 import { StorageService } from './storageService';
 import { NotificationService, formatLocalDueDate } from './notificationService';
 import { CryptoService } from './cryptoService';
@@ -70,7 +71,7 @@ async function decryptContent(row: Record<string, any>, task: Record<string, any
 export async function syncUserData(
   user: UserProfile,
   isCurrent: () => boolean,
-  onPage: (data: { tasks: TaskItem[]; chatMessages: Record<string, ChatMessage[]>; pendingRequests: any[] }) => void,
+  onPage: (data: { tasks: TaskItem[]; chatMessages: Record<string, ChatMessage[]>; pendingRequests: any[] }, resumedStatuses: boolean) => void,
 ): Promise<void> {
   let hasMore = true;
   while (hasMore && isCurrent()) {
@@ -98,7 +99,11 @@ export async function syncUserData(
         } else delete rawTasks[change.id];
       } else if (change.entity === 'comment' && row) {
         prepared.taskId = String(row.task_id);
-        const content = await decryptContent(row, rawTasks[prepared.taskId], user);
+        let content = await decryptContent(row, rawTasks[prepared.taskId], user);
+        if (row.message_type === 'voice' && content.startsWith('{')) {
+          content = await cacheVoiceReply(prepared.taskId, row.encrypted_content, row.content_iv, content);
+          prepared.raw = null;
+        }
         const isMe = Number(row.sender_id) === user.id;
         prepared.comment = {
           id: change.id, senderId: isMe ? 'me' : String(row.sender_id || 'system'),
@@ -123,9 +128,9 @@ export async function syncUserData(
     if (!isCurrent()) return;
     const previousTasks = await StorageService.loadLocalTasks();
     if (!isCurrent()) return;
-    const data = await StorageService.applySyncPage(user.id, state.cursor, page, changes);
+    const { resumedStatuses, ...data } = await StorageService.applySyncPage(user.id, state.cursor, page, changes);
     if (!isCurrent()) return;
-    onPage(data);
+    onPage(data, resumedStatuses);
     // Only touch alarms whose scheduling inputs actually changed.
     const before = new Map(previousTasks.map((task) => [task.id, task]));
     const taskIds = new Set(changes.filter((change) => change.entity === 'task').map((change) => change.id));
@@ -148,10 +153,14 @@ export async function syncUserData(
 
 export async function flushPendingMutations(isCurrent: () => boolean, retryRejected = false): Promise<boolean> {
   const jobs = await StorageService.loadPendingMutations();
+  const creates = new Set(jobs.filter(job => job.kind === 'createTask').map(job => job.entityId));
   let rejected = false;
   for (const job of jobs) {
     if (!isCurrent()) return rejected;
-    if (job.failed && !retryRejected) { rejected = true; continue; }
+    if (job.waitingForTask) continue;
+    // Older builds recorded missing tasks as generic rejections. Confirm once on upgrade.
+    const checkMissing = job.kind === 'status' && job.error === 'Task not found' && !creates.has(job.entityId);
+    if (job.failed && !retryRejected && !checkMissing) { rejected = true; continue; }
     try {
       let response;
       if (job.kind === 'createTask') response = await api.createTask(job.payload);
@@ -163,6 +172,12 @@ export async function flushPendingMutations(isCurrent: () => boolean, retryRejec
     } catch (error: any) {
       if (!isCurrent()) return rejected;
       const status = error.status;
+      // The Go and TypeScript APIs use 404 and 400 respectively for this exact error.
+      if (job.kind === 'status' && (status === 404 || status === 400) && error.message === 'Task not found'
+          && !creates.has(job.entityId)) {
+        await StorageService.deferMissingTaskStatus(job.id);
+        continue;
+      }
       if (status >= 400 && status < 500 && ![401, 408, 425, 429].includes(status)) {
         await StorageService.rejectPendingMutation(job.id, error.message);
         rejected = true;

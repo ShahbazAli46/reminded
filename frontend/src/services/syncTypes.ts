@@ -17,6 +17,7 @@ export interface PendingMutation {
   payload: Record<string, any>;
   failed?: boolean;
   error?: string;
+  waitingForTask?: boolean;
 }
 export interface LocalSyncState { cursor: string; rawTasks: Record<string, Record<string, any>>; rawComments?: Record<string, Record<string, any>> }
 export interface PreparedChange extends Omit<SyncChange, 'payload'> {

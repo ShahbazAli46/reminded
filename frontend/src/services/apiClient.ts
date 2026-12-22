@@ -212,6 +212,7 @@ class ApiClient {
     remindBefore?: string[];
     repeatPattern?: 'none' | 'daily' | 'weekly' | 'monthly';
     mediaObjectIds?: string[];
+    mediaUploadProofs?: Record<string, string>;
   }) {
     const response = await this.client.post('/v1/tasks', data);
     return response.data;
@@ -230,7 +231,7 @@ class ApiClient {
 
   // Tasks: Get Task Details + Comments
   async getTaskDetails(taskId: string) {
-    const response = await this.client.get(`/v1/tasks/${taskId}`);
+    const response = await this.client.get(`/v1/tasks/${encodeURIComponent(taskId)}`);
     return response.data;
   }
 
@@ -285,6 +286,13 @@ class ApiClient {
   // Tasks: Acknowledge Alarm Notification at Due Time (3 ticks)
   async ackTaskNotified(taskId: string) {
     const response = await this.client.post(`/v1/tasks/${taskId}/notified-ack`);
+    return response.data;
+  }
+
+  async ackCommentDelivered(taskId: string, commentId: string) {
+    const response = await this.client.post(
+      `/v1/tasks/${encodeURIComponent(taskId)}/comments/${encodeURIComponent(commentId)}/delivery-ack`
+    );
     return response.data;
   }
 

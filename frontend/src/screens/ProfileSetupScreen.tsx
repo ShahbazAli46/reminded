@@ -9,13 +9,13 @@ import {
   TouchableWithoutFeedback,
   Keyboard,
   TouchableOpacity,
-  Alert,
   StatusBar,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppStore } from '../store/useAppStore';
 import { typography, spacing, shadows } from '../theme/tokens';
+import { useAppAlert } from '../components/common/AppAlert';
 import { useTheme } from '../theme/useTheme';
 import { AuthHeader } from '../components/onboarding/AuthScreenLayout';
 import { Avatar } from '../components/common/Avatar';
@@ -26,6 +26,7 @@ import { getInitials } from '../utils/initials';
 
 export const ProfileSetupScreen: React.FC = () => {
   const { colors } = useTheme();
+  const showAlert = useAppAlert();
   const styles = createStyles(colors);
   const { profileName, profilePhoto, setProfilePhoto, saveProfile, isLoadingAuth, navigateTo } =
     useAppStore();
@@ -41,7 +42,7 @@ export const ProfileSetupScreen: React.FC = () => {
   const handleTakePhoto = async () => {
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
     if (status !== 'granted') {
-      Alert.alert('Permission Denied', 'Camera permission is required to take a photo.');
+      showAlert({ icon: 'camera-outline', title: 'Camera access needed', message: 'Allow camera access to take a profile photo.' });
       return;
     }
     const result = await ImagePicker.launchCameraAsync({
@@ -57,7 +58,7 @@ export const ProfileSetupScreen: React.FC = () => {
   const handleChooseLibrary = async () => {
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== 'granted') {
-      Alert.alert('Permission Denied', 'Gallery permission is required to select a photo.');
+      showAlert({ icon: 'images-outline', title: 'Photo access needed', message: 'Allow access to your photos to choose a profile picture.' });
       return;
     }
     const result = await ImagePicker.launchImageLibraryAsync({

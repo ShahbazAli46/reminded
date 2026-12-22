@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { TaskItem } from '../components/tasks/TaskRowCard';
 import type { ChatMessage } from '../components/chat/ChatBubble';
 import type { ReminderRequest } from '../store/useAppStore';
+import { TaskPhotoStore } from './taskPhotoStore';
 import { LocalDatabase } from './localDatabase';
 import type { SyncPage, PreparedChange, LocalSyncState, PendingMutation } from './syncTypes';
 
@@ -19,6 +20,10 @@ export interface StoredSession {
   notificationsEnabled: boolean;
   fcmToken?: string | null;
   lastSyncedFcmToken?: string | null;
+}
+
+function removePhoto(account: number | null, task?: TaskItem) {
+  if (task?.attachmentIv) return TaskPhotoStore.remove(account, task.id, task.attachmentIv).catch(() => {});
 }
 
 const memoryFallback: Record<string, string> = {};
@@ -81,6 +86,24 @@ let accountGeneration = 0;
 const scoped = (key: string) => `user:${activeUserId ?? 'guest'}:${key}`;
 const SYNC_STATE_KEY = 'sync_state_v2';
 const CHAT_KEY = 'chat_messages_v2';
+const COMMENT_ACKS_KEY = 'pending_comment_acks_v1';
+type CommentAck = { taskId: string; commentId: string };
+
+function mergeComment(thread: ChatMessage[], message: ChatMessage, taskId: string, pending: CommentAck[]) {
+  const index = thread.findIndex(item => item.id === message.id);
+  const previous = thread[index];
+  // A late socket echo or an older sync page must never undo a receipt.
+  if (previous?.status === 'read' || (previous?.status === 'delivered' && message.status === 'sent')) {
+    message = { ...message, status: previous.status };
+  }
+  if (index < 0) thread.push(message);
+  else thread[index] = message;
+  if (!message.isMe && message.type !== 'system' && Number(message.senderId) > 0 &&
+      message.status === 'sent' && !pending.some(item => item.commentId === message.id)) {
+    pending.push({ taskId, commentId: message.id });
+  }
+}
+
 const REQUESTS_KEY = 'requests_v2';
 const OUTBOX_KEY = 'mutations_v2';
 const parse = <T>(value: string | null, fallback: T): T => value === null ? fallback : JSON.parse(value);
@@ -105,6 +128,36 @@ export const StorageService = {
     const state = await LocalDatabase.getItem(scoped(SYNC_STATE_KEY));
     return parse(state, { cursor: '0', rawTasks: {} });
   },
+  async saveChatUpdate(taskId: string, update: ChatMessage | string) {
+    const generation = accountGeneration;
+    const key = scoped(CHAT_KEY), ackKey = scoped(COMMENT_ACKS_KEY);
+    return LocalDatabase.update([key, ackKey], values => {
+      if (!activeUserId || generation !== accountGeneration) throw new Error('Chat account changed');
+      const chats = parse<Record<string, ChatMessage[]>>(values[key], {});
+      const pending = parse<CommentAck[]>(values[ackKey], []);
+      const thread = chats[taskId] ||= [];
+      if (typeof update === 'string') {
+        const message = thread.find(item => item.isMe && item.id === update);
+        if (message?.status === 'sent') message.status = 'delivered';
+      } else {
+        mergeComment(thread, update, taskId, pending);
+      }
+      return { values: { [key]: JSON.stringify(chats), [ackKey]: JSON.stringify(pending) }, result: thread };
+    });
+  },
+  async loadCommentAcks() {
+    return parse<CommentAck[]>(await LocalDatabase.getItem(scoped(COMMENT_ACKS_KEY)), []);
+  },
+  async finishCommentAck(taskId: string, commentId: string) {
+    const key = scoped(CHAT_KEY), ackKey = scoped(COMMENT_ACKS_KEY);
+    await LocalDatabase.update([key, ackKey], values => {
+      const chats = parse<Record<string, ChatMessage[]>>(values[key], {});
+      const message = chats[taskId]?.find(item => !item.isMe && item.id === commentId);
+      if (message?.status === 'sent') message.status = 'delivered';
+      const pending = parse<CommentAck[]>(values[ackKey], []).filter(item => item.commentId !== commentId);
+      return { values: { [key]: JSON.stringify(chats), [ackKey]: JSON.stringify(pending) }, result: undefined };
+    });
+  },
   async loadLocalChats(): Promise<Record<string, ChatMessage[]>> {
     return parse(await LocalDatabase.getItem(scoped(CHAT_KEY)), {});
   },
@@ -117,7 +170,9 @@ export const StorageService = {
   async enqueueMutation(mutation: PendingMutation, task?: TaskItem): Promise<void> {
     const outboxKey = scoped(OUTBOX_KEY), taskKey = scoped(LOCAL_TASKS_STORAGE_KEY), requestsKey = scoped(REQUESTS_KEY);
     await LocalDatabase.update([outboxKey, taskKey, requestsKey], (values) => {
-      const jobs = parse<PendingMutation[]>(values[outboxKey], []);
+      // A new local status supersedes a deferred one for the same reminder.
+      const jobs = parse<PendingMutation[]>(values[outboxKey], []).filter(job =>
+        !(mutation.kind === 'status' && job.waitingForTask && job.entityId === mutation.entityId));
       if (!jobs.some((job) => job.id === mutation.id)) jobs.push(mutation);
       const writes: Record<string, string> = { [outboxKey]: JSON.stringify(jobs) };
       if (mutation.kind === 'contact') {
@@ -141,6 +196,25 @@ export const StorageService = {
       result: undefined,
     }));
   },
+  async deferMissingTaskStatus(id: string): Promise<void> {
+    const key = scoped(OUTBOX_KEY);
+    await LocalDatabase.update([key], (values) => {
+      const jobs = parse<PendingMutation[]>(values[key], []);
+      const index = jobs.findIndex(job => job.id === id && job.kind === 'status');
+      if (index >= 0) {
+        const job = jobs[index];
+        // Never replay an older status over a more recent local change.
+        if (jobs.slice(index + 1).some(next => next.kind === 'status' && next.entityId === job.entityId)) {
+          jobs.splice(index, 1);
+        } else {
+          job.waitingForTask = true;
+          delete job.failed;
+          delete job.error;
+        }
+      }
+      return { values: { [key]: JSON.stringify(jobs) }, result: undefined };
+    });
+  },
   async rejectPendingMutation(id: string, error: string): Promise<void> {
     const key = scoped(OUTBOX_KEY);
     await LocalDatabase.update([key], (values) => ({
@@ -151,21 +225,29 @@ export const StorageService = {
   async applySyncPage(userId: number, expectedCursor: string, page: SyncPage, prepared: PreparedChange[]) {
     const generation = accountGeneration;
     const stateKey = scoped(SYNC_STATE_KEY), taskKey = scoped(LOCAL_TASKS_STORAGE_KEY);
-    const chatKey = scoped(CHAT_KEY), requestsKey = scoped(REQUESTS_KEY);
+    const chatKey = scoped(CHAT_KEY), requestsKey = scoped(REQUESTS_KEY), ackKey = scoped(COMMENT_ACKS_KEY);
     const outboxKey = scoped(OUTBOX_KEY);
-    return LocalDatabase.update([stateKey, taskKey, chatKey, requestsKey, outboxKey], (values) => {
+    const removedPhotos: TaskItem[] = [];
+    const pageData = await LocalDatabase.update([stateKey, taskKey, chatKey, requestsKey, outboxKey, ackKey], (values) => {
       if (activeUserId !== userId || generation !== accountGeneration) throw new Error('Sync account changed');
       const syncState = parse<LocalSyncState>(values[stateKey], { cursor: '0', rawTasks: {} });
       if (syncState.cursor !== expectedCursor) throw new Error('Sync cursor changed during download');
       const tasks = new Map(parse<TaskItem[]>(values[taskKey], []).map((task) => [task.id, task]));
       const chats = parse<Record<string, ChatMessage[]>>(values[chatKey], {});
+      let pending = parse<CommentAck[]>(values[ackKey], []);
       const requests = new Map(parse<ReminderRequest[]>(values[requestsKey], []).map((request) => [request.id, request]));
       const jobs = parse<PendingMutation[]>(values[outboxKey], []);
+      const available = new Set<string>();
       for (const change of prepared) {
         if (change.entity === 'task') {
           if (change.operation === 'delete') {
+            const previous = tasks.get(change.id);
+            if (previous?.attachmentIv) removedPhotos.push(previous);
+            available.delete(change.id);
+            pending = pending.filter(item => item.taskId !== change.id);
             tasks.delete(change.id); delete syncState.rawTasks[change.id]; delete chats[change.id];
           } else if (change.task) {
+            available.add(change.id);
             const current = tasks.get(change.id);
             const pendingStatus = [...jobs].reverse().find((job) => job.entityId === change.id && job.kind === 'status');
             tasks.set(change.id, { ...current, ...change.task,
@@ -178,11 +260,12 @@ export const StorageService = {
           if (change.operation === 'delete') delete syncState.rawComments[change.id];
           else if (change.raw) syncState.rawComments[change.id] = change.raw;
           const thread = chats[change.taskId] || [];
-          const index = thread.findIndex((comment) => comment.id === change.id);
-          if (change.operation === 'delete') chats[change.taskId] = thread.filter((comment) => comment.id !== change.id);
-          else if (change.comment) {
-            if (index < 0) chats[change.taskId] = [...thread, change.comment];
-            else { thread[index] = change.comment; chats[change.taskId] = thread; }
+          if (change.operation === 'delete') {
+            chats[change.taskId] = thread.filter(comment => comment.id !== change.id);
+            pending = pending.filter(item => item.commentId !== change.id);
+          } else if (change.comment) {
+            mergeComment(thread, change.comment, change.taskId, pending);
+            chats[change.taskId] = thread;
           }
         } else if (change.entity === 'contact') {
           if (change.request && !jobs.some((job) => job.kind === 'contact' && job.entityId === change.id)) requests.set(change.id, change.request);
@@ -190,12 +273,27 @@ export const StorageService = {
         }
       }
       syncState.cursor = page.cursor;
-      const result = { tasks: [...tasks.values()], chatMessages: chats, pendingRequests: [...requests.values()] };
+      // Resume only when the final change for this task in the page is an upsert.
+      let resumedStatuses = false;
+      for (const job of jobs) {
+        if (job.waitingForTask && available.has(job.entityId)) {
+          delete job.waitingForTask;
+          resumedStatuses = true;
+        }
+      }
+      const result = { tasks: [...tasks.values()], chatMessages: chats, pendingRequests: [...requests.values()], resumedStatuses };
       return { values: {
+        ...(resumedStatuses ? { [outboxKey]: JSON.stringify(jobs) } : {}),
         [stateKey]: JSON.stringify(syncState), [taskKey]: JSON.stringify(result.tasks),
-        [chatKey]: JSON.stringify(chats), [requestsKey]: JSON.stringify(result.pendingRequests),
+        [chatKey]: JSON.stringify(chats), [ackKey]: JSON.stringify(pending), [requestsKey]: JSON.stringify(result.pendingRequests),
       }, result };
     });
+    for (const task of removedPhotos) {
+      if (!pageData.tasks.some(item => item.id === task.id && item.attachmentIv === task.attachmentIv)) {
+        await removePhoto(userId, task);
+      }
+    }
+    return pageData;
   },
   // ==========================================
   // 1. User Session & Cryptographic Secrets
@@ -293,9 +391,11 @@ export const StorageService = {
   async removeLocalTask(taskId: string): Promise<void> {
     const taskKey = scoped(LOCAL_TASKS_STORAGE_KEY);
     const stateKey = scoped(SYNC_STATE_KEY);
-    const chatKey = scoped(CHAT_KEY);
-    await LocalDatabase.update([taskKey, stateKey, chatKey], (values) => {
-      const tasks = parse<TaskItem[]>(values[taskKey], []).filter((task) => task.id !== taskId);
+    const chatKey = scoped(CHAT_KEY), ackKey = scoped(COMMENT_ACKS_KEY);
+    const account = activeUserId;
+    const removed = await LocalDatabase.update([taskKey, stateKey, chatKey, ackKey], (values) => {
+      const original = parse<TaskItem[]>(values[taskKey], []);
+      const tasks = original.filter((task) => task.id !== taskId);
       const syncState = parse<LocalSyncState>(values[stateKey], { cursor: '0', rawTasks: {} });
       delete syncState.rawTasks[taskId];
       const chats = parse<Record<string, ChatMessage[]>>(values[chatKey], {});
@@ -305,10 +405,12 @@ export const StorageService = {
           [taskKey]: JSON.stringify(tasks),
           [stateKey]: JSON.stringify(syncState),
           [chatKey]: JSON.stringify(chats),
+          [ackKey]: JSON.stringify(parse<CommentAck[]>(values[ackKey], []).filter(item => item.taskId !== taskId)),
         },
-        result: undefined,
+        result: original.find(task => task.id === taskId),
       };
     });
+    await removePhoto(account, removed);
   },
   async ingestPushTask(task: TaskItem): Promise<TaskItem | null> {
     const userId = activeUserId, generation = accountGeneration;
@@ -435,10 +537,14 @@ export const StorageService = {
   async clearAllLocalData(): Promise<void> {
     accountGeneration++;
     const keys = [LOCAL_TASKS_STORAGE_KEY, SCHEDULED_REMINDERS_KEY, PENDING_ACKS_STORAGE_KEY,
-      SYNC_STATE_KEY, CHAT_KEY, REQUESTS_KEY, OUTBOX_KEY].map(scoped);
+      SYNC_STATE_KEY, CHAT_KEY, COMMENT_ACKS_KEY, REQUESTS_KEY, OUTBOX_KEY].map(scoped);
+    const account = activeUserId, tasksKey = scoped(LOCAL_TASKS_STORAGE_KEY);
     activeUserId = null;
-    await LocalDatabase.update([], () => ({ values: Object.fromEntries(keys.map((key) => [key, null])), result: undefined }));
+    const rawTasks = await LocalDatabase.update([tasksKey], values => ({
+      values: Object.fromEntries(keys.map(key => [key, null])), result: values[tasksKey],
+    }));
     await universalStorage.removeItem(SESSION_STORAGE_KEY);
     await universalStorage.removeItem(LOCAL_TASKS_STORAGE_KEY);
+    for (const task of parse<TaskItem[]>(rawTasks, [])) await removePhoto(account, task);
   },
 };

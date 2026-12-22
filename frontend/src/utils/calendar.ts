@@ -39,3 +39,20 @@ export function calendarTaskGroups(tasks: TaskItem[]): { byDate: Map<string, Tas
   for (const group of byDate.values()) group.sort((a, b) => dueTimestamp(a)! - dueTimestamp(b)!);
   return { byDate, undated };
 }
+
+/** Include adjacent dates so every displayed row is a full, tappable week. */
+export function calendarDates(date: Date, month: boolean): Date[] {
+  const start = month ? moveCalendarDate(date, 0, 'month') : date;
+  const cells = month ? monthCalendarDays(date).length : 7;
+  return Array.from({ length: cells }, (_, index) => moveCalendarDate(start, index - start.getDay(), 'day'));
+}
+
+export function initialReminderDate(selected?: Date, now = new Date()): Date {
+  const next = new Date(now);
+  next.setSeconds(0, 0);
+  next.setMinutes(next.getMinutes() + 15);
+  if (selected && localDateKey(selected) > localDateKey(now)) {
+    next.setFullYear(selected.getFullYear(), selected.getMonth(), selected.getDate());
+  }
+  return next;
+}
