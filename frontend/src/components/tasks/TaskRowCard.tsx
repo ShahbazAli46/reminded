@@ -9,6 +9,9 @@ import { reminderDueLabel, reminderGroup } from '../../utils/reminders';
 import type { RepeatPattern } from '../common/RepeatPickerModal';
 
 export interface TaskItem {
+  createdAt?: string;
+  updatedAt?: string;
+  activityHistory?: import('../../utils/activity').TaskEvent[];
   id: string;
   title: string;
   assignerName: string;

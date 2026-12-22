@@ -30,6 +30,7 @@ export async function localTask(row: Record<string, any>, user: UserProfile): Pr
   const status = statuses[row.status];
   if (!status) throw new Error('Unknown reminder status');
   return {
+    createdAt: row.created_at, updatedAt: row.updated_at,
     id: String(row.id), title: privateContent.title || 'Shared reminder', note: privateContent.details || undefined,
     assignerName, assignerInitials: getInitials(assignerName), assignerPhone: row.creator_phone || undefined,
     assigneeName, assigneeInitials: getInitials(assigneeName), assigneePhone: row.assignee_phone,
@@ -106,6 +107,7 @@ export async function syncUserData(
         }
         const isMe = Number(row.sender_id) === user.id;
         prepared.comment = {
+          createdAt: row.created_at,
           id: change.id, senderId: isMe ? 'me' : String(row.sender_id || 'system'),
           senderInitials: getInitials(row.sender_name || 'A contact'), isMe,
           type: row.is_system ? 'system' : row.message_type,
@@ -116,6 +118,7 @@ export async function syncUserData(
         };
       } else if (change.entity === 'contact' && row && row.status === 'pending' && Number(row.receiver_id) === user.id) {
         prepared.request = {
+          createdAt: row.created_at,
           id: change.id, senderId: Number(row.sender_id),
           senderName: row.sender_name || row.sender_phone || 'A contact', senderPhone: row.sender_phone || '',
           senderInitials: getInitials(row.sender_name || 'A contact'),

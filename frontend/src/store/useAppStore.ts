@@ -27,6 +27,7 @@ export type AppScreen =
   | 'Requests';
 
 export interface ReminderRequest {
+  createdAt?: string;
   id: string;
   senderName: string;
   senderId?: number;
@@ -511,7 +512,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedFilter: 'All',
       reminderSegment: 'All',
       currentScreen: 'Welcome',
-      isSyncing: false, syncError: null, chatMessages: INITIAL_CHAT_MESSAGES,
+      isSyncing: false, syncError: null, chatMessages: INITIAL_CHAT_MESSAGES, pendingRequests: [],
     });
   },
 

@@ -24,6 +24,7 @@ mock.module('@expo-google-fonts/roboto', () => ({ Roboto_400Regular: {}, Roboto_
 mock.module('@react-native-community/netinfo', () => ({ default: { addEventListener: (callback) => { network = callback; return () => {}; } } }));
 mock.module('expo-notifications', () => ({ getLastNotificationResponseAsync: async () => lastResponse }));
 mock.module('../src/navigation/AppNavigator', () => ({ AppNavigator: () => null }));
+mock.module('../src/components/common/AppAlert', () => ({ AppAlertProvider: () => null }));
 mock.module('../src/components/common/IncomingTaskToast', () => ({ IncomingTaskToast: () => null }));
 mock.module('../src/store/useAppStore', () => ({ useAppStore: { getState: () => state } }));
 mock.module('../src/services/localDatabase', () => ({ LocalDatabase: {

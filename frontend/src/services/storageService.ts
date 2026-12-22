@@ -5,6 +5,7 @@ import type { ChatMessage } from '../components/chat/ChatBubble';
 import type { ReminderRequest } from '../store/useAppStore';
 import { TaskPhotoStore } from './taskPhotoStore';
 import { LocalDatabase } from './localDatabase';
+import { taskEvents } from '../utils/activity';
 import type { SyncPage, PreparedChange, LocalSyncState, PendingMutation } from './syncTypes';
 
 const SESSION_STORAGE_KEY = 'remindd_user_session_v1';
@@ -115,6 +116,28 @@ export const StorageService = {
     if (activeUserId !== userId) accountGeneration++;
     activeUserId = userId;
     if (userId === null) return;
+    // Older clients stored full timestamps only in the local sync snapshot.
+    const migrated = scoped('activity_dates_v1');
+    const tasksKey = scoped(LOCAL_TASKS_STORAGE_KEY), chatsKey = scoped(CHAT_KEY), syncKey = scoped(SYNC_STATE_KEY);
+    if (!await LocalDatabase.getItem(migrated) && activeUserId === userId) {
+      await LocalDatabase.update([tasksKey, chatsKey, syncKey], values => {
+        const snapshot = parse<LocalSyncState>(values[syncKey], { cursor: '0', rawTasks: {} });
+        const tasks = parse<TaskItem[]>(values[tasksKey], []);
+        const chats = parse<Record<string, ChatMessage[]>>(values[chatsKey], {});
+        for (const task of tasks) {
+          const row = snapshot.rawTasks[task.id];
+          task.createdAt ??= row?.created_at;
+          task.updatedAt ??= row?.updated_at;
+          task.activityHistory ??= taskEvents(undefined, task, task.id);
+        }
+        for (const thread of Object.values(chats)) {
+          for (const message of thread) message.createdAt ??= snapshot.rawComments?.[message.id]?.created_at;
+        }
+        return { values: { [migrated]: '1', ...(values[tasksKey] ? { [tasksKey]: JSON.stringify(tasks) } : {}),
+          ...(values[chatsKey] ? { [chatsKey]: JSON.stringify(chats) } : {}) }, result: undefined };
+      });
+    }
+    if (activeUserId !== userId) return;
     // Import the old task cache once, only for the account that owned its session.
     const session = await this.loadSession();
     if (activeUserId !== userId || session?.authToken?.startsWith('dev_mock_') || Number(session?.currentUser?.id) !== userId) return;
@@ -250,9 +273,11 @@ export const StorageService = {
             available.add(change.id);
             const current = tasks.get(change.id);
             const pendingStatus = [...jobs].reverse().find((job) => job.entityId === change.id && job.kind === 'status');
-            tasks.set(change.id, { ...current, ...change.task,
+            const next = { ...current, ...change.task,
               ...(pendingStatus && current ? { status: current.status, completedAt: current.completedAt } : {}),
-            });
+            };
+            next.activityHistory = taskEvents(current, next, change.sequence);
+            tasks.set(change.id, next);
             if (change.raw) syncState.rawTasks[change.id] = change.raw;
           }
         } else if (change.entity === 'comment' && change.taskId) {
@@ -537,7 +562,7 @@ export const StorageService = {
   async clearAllLocalData(): Promise<void> {
     accountGeneration++;
     const keys = [LOCAL_TASKS_STORAGE_KEY, SCHEDULED_REMINDERS_KEY, PENDING_ACKS_STORAGE_KEY,
-      SYNC_STATE_KEY, CHAT_KEY, COMMENT_ACKS_KEY, REQUESTS_KEY, OUTBOX_KEY].map(scoped);
+      SYNC_STATE_KEY, CHAT_KEY, COMMENT_ACKS_KEY, REQUESTS_KEY, OUTBOX_KEY, 'activity_dates_v1', 'activity_read_v1'].map(scoped);
     const account = activeUserId, tasksKey = scoped(LOCAL_TASKS_STORAGE_KEY);
     activeUserId = null;
     const rawTasks = await LocalDatabase.update([tasksKey], values => ({

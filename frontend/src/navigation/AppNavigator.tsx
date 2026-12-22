@@ -9,6 +9,7 @@ import {
   PanResponder,
 } from 'react-native';
 import { useAppStore, AppScreen } from '../store/useAppStore';
+import { ActivityContext, useActivityFeed } from '../services/activity';
 import { SplashScreen } from '../screens/SplashScreen';
 import { PhoneEntryScreen } from '../screens/PhoneEntryScreen';
 import { WelcomeScreen } from '../screens/WelcomeScreen';
@@ -31,6 +32,7 @@ const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const PUSHED_SCREENS = new Set<AppScreen>(['CreateTask', 'TaskDetail']);
 
 export const AppNavigator: React.FC = () => {
+  const activity = useActivityFeed();
   const { currentScreen, navigateTo } = useAppStore();
 
   const [baseScreen, setBaseScreen] = useState<AppScreen>(currentScreen);
@@ -206,7 +208,9 @@ export const AppNavigator: React.FC = () => {
             : null,
         ]}
       >
-        {renderBaseScreen(baseScreen)}
+        <ActivityContext.Provider value={activity}>
+          {renderBaseScreen(baseScreen)}
+        </ActivityContext.Provider>
       </Animated.View>
 
       {/* 2. Dimming Backdrop Scrim over Base Screen */}

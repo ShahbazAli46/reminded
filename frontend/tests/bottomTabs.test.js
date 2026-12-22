@@ -11,6 +11,8 @@ mock.module('react-native', () => ({
 }));
 mock.module('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 mock.module('../src/store/useAppStore', () => ({ useAppStore: () => state }));
+const activity = { items: [] };
+mock.module('../src/services/activity', () => ({ useActivity: () => activity }));
 const { BottomTabBar } = await import('../src/components/navigation/BottomTabBar');
 const { AboutScreen } = await import('../src/screens/AboutScreen');
 const tabs = () => BottomTabBar().props.children.map(item => item.props);
@@ -28,8 +30,7 @@ test('each tab opens its screen and only the current tab is selected', () => {
 
 test('requests still highlight Activity and announce items needing review', () => {
   state.currentScreen = 'Requests';
-  state.pendingRequests = [{ id: 'request' }];
-  state.tasks = [{ isCreatedByMe: true, status: 'Done, pending confirmation' }];
+  activity.items = [{ unread: true }, { unread: true }, { unread: false }];
   expect(tabs()[1].accessibilityState.selected).toBe(true);
-  expect(tabs()[1].accessibilityLabel).toContain('2 items');
+  expect(tabs()[1].accessibilityLabel).toContain('2 unread');
 });

@@ -31,6 +31,7 @@ export async function toChatMessage(row: Record<string, any>, currentUserId?: nu
 
   return {
     id: String(row.id),
+    createdAt: Number.isFinite(createdAt.getTime()) ? createdAt.toISOString() : undefined,
     senderId,
     senderInitials: senderName.split(/\s+/).map((part: string) => part[0]).join('').slice(0, 2).toUpperCase(),
     isMe: Number(senderId) === Number(currentUserId),

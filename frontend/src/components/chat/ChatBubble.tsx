@@ -12,6 +12,7 @@ import { AudioPlayer } from '../common/AudioPlayer';
 import { Avatar } from '../common/Avatar';
 
 export interface ChatMessage {
+  createdAt?: string;
   id: string;
   senderId: string;
   senderInitials: string;

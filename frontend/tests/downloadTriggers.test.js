@@ -31,6 +31,14 @@ beforeEach(() => {
   activeUser = 7;
   useAppStore.setState({ authToken: 'token-7', currentUser: user, tasks: [], isOffline: false });
 });
+test('repeated Activity navigation does not fetch or upload', async () => {
+  const { navigateTo } = useAppStore.getState();
+  navigateTo('Activity');
+  navigateTo('TaskList');
+  navigateTo('Activity');
+  expect(downloads).toBe(0);
+  expect(uploads).toBe(0);
+});
 test('restoring an existing session only retries outgoing writes', async () => {
   await useAppStore.getState().initSession(); await settle();
   expect(uploads).toBeGreaterThan(0); expect(downloads).toBe(0);
