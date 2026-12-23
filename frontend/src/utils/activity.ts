@@ -6,7 +6,7 @@ import { reminderDirection } from './reminders';
 export const activityWindow = 30 * 86400000;
 export type TaskEvent = {
   id: string;
-  kind: 'confirmation' | 'completed' | 'cancelled' | 'rescheduled' | 'reopened' | 'declined' | 'accepted';
+  kind: 'created' | 'confirmation' | 'completed' | 'cancelled' | 'rescheduled' | 'reopened' | 'declined' | 'accepted';
   at: number;
 };
 export type ActivityItem = {
@@ -18,9 +18,10 @@ export type ActivityItem = {
 // Compare incoming sync data with the local state, which already includes our own edits.
 export function taskEvents(old: TaskItem | undefined, task: TaskItem, sequence: string, now = Date.now()) {
   const events = (old?.activityHistory || []).filter(event => event.at >= now - activityWindow);
-  const at = Date.parse(task.updatedAt || task.completedAt || '') || now;
+  const at = Date.parse(task.updatedAt || task.completedAt || task.createdAt || '') || now;
   if (at < now - activityWindow) return events;
   const add = (kind: TaskEvent['kind']) => events.push({ id: kind + ':' + sequence, kind, at });
+  if (!old && task.isCreatedByMe) add('created');
   if (old?.status !== task.status) {
     if (task.status === 'Done, pending confirmation' && task.isCreatedByMe) add('confirmation');
     if (task.status === 'Completed' && !task.isCreatedByMe) add('completed');

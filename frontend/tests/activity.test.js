@@ -39,3 +39,8 @@ test('read requests remain pending beyond the activity window', () => {
   expect(buildActivity([], {}, [request], '123', { 'request:r': now }, now))
     .toMatchObject([{ id: 'request:r', unread: false }]);
 });
+
+test('outgoing task creation appears as an activity item', () => {
+  const outgoing = { ...task, isCreatedByMe: true, assigneeName: 'Ali', createdAt: date(-1000) };
+  expect(taskEvents(undefined, outgoing, 't', now)).toEqual([{ id: 'created:t', kind: 'created', at: Date.parse(outgoing.createdAt) }]);
+});

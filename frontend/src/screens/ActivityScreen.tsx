@@ -14,7 +14,7 @@ const filters: Filter[] = ['All', 'Unread', 'Messages', 'Updates'];
 const icons: Record<Item['kind'], keyof typeof Ionicons.glyphMap> = {
   message: 'chatbubble-outline', voice: 'mic-outline', request: 'person-add-outline',
   assigned: 'notifications-outline', confirmation: 'checkmark-circle-outline',
-  completed: 'checkmark-done-outline', cancelled: 'close-outline', rescheduled: 'calendar-outline',
+  created: 'add-circle-outline', completed: 'checkmark-done-outline', cancelled: 'close-outline', rescheduled: 'calendar-outline',
   reopened: 'refresh-outline', declined: 'remove-circle-outline', accepted: 'checkmark-circle-outline',
 };
 function description(item: Item) {
@@ -23,6 +23,7 @@ function description(item: Item) {
     case 'voice': return item.count > 1 ? `sent ${item.count} messages` : 'sent a voice message';
     case 'request': return 'wants to send you reminders';
     case 'assigned': return 'assigned you a reminder';
+    case 'created': return 'created a reminder';
     case 'confirmation': return 'marked a reminder as done';
     case 'completed': return 'confirmed completion';
     case 'cancelled': return 'cancelled a reminder';
