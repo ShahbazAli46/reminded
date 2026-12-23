@@ -230,8 +230,10 @@ class ApiClient {
   }
 
   // Tasks: Get Task Details + Comments
-  async getTaskDetails(taskId: string) {
-    const response = await this.client.get(`/v1/tasks/${encodeURIComponent(taskId)}`);
+  async getTaskDetails(taskId: string, includeComments = true) {
+    const response = await this.client.get(`/v1/tasks/${encodeURIComponent(taskId)}`, {
+      params: includeComments ? undefined : { comments: 'none' },
+    });
     return response.data;
   }
 

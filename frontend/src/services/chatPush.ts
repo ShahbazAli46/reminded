@@ -2,7 +2,6 @@ import { api } from './apiClient';
 import { toChatMessage } from './chatSocket';
 import { CryptoService } from './cryptoService';
 import { StorageService } from './storageService';
-import { localTask } from './syncService';
 import { useAppStore } from '../store/useAppStore';
 
 // The Go delta feed does not include chat writes. Resolve a push against the
@@ -23,10 +22,10 @@ export async function applyChatPush(payload: Record<string, any>, isCurrent: () 
     return isCurrent();
   }
 
-  const result = await api.getTaskDetails(taskId);
-  const { task, comments } = result?.data || {};
-  if (!isCurrent() || !result?.success || task?.id !== taskId || !Array.isArray(comments)) return false;
-  const row = comments.find(item => item.id === commentId && item.task_id === taskId);
+  const localTaskRecord = useAppStore.getState().tasks.find(item => item.id === taskId);
+  const result = await api.getTaskComment(taskId, commentId);
+  const row = result?.data?.comment;
+  if (!isCurrent() || !result?.success || !localTaskRecord?.id || !row || row.id !== commentId || row.task_id !== taskId) return false;
   if (!row?.sender_id || row.is_system || row.message_type === 'system' ||
       (Number(row.sender_id) === user.id) !== receipt ||
       (receipt && !['delivered', 'opened'].includes(row.read_state))) return false;
@@ -34,6 +33,9 @@ export async function applyChatPush(payload: Record<string, any>, isCurrent: () 
   let key = await CryptoService.loadTaskKey(taskId);
   if (!isCurrent()) return false;
   if (!key) {
+    const taskResult = await api.getTaskDetails(taskId, false);
+    const task = taskResult?.data?.task;
+    if (!taskResult?.success || task?.id !== taskId) return false;
     const envelope = Number(task.creator_id) === user.id
       ? task.encrypted_task_key_for_creator : task.encrypted_task_key_for_assignee;
     key = await CryptoService.unwrapTaskKey(envelope, taskId);
@@ -42,13 +44,7 @@ export async function applyChatPush(payload: Record<string, any>, isCurrent: () 
   }
   const message = await toChatMessage(row, user.id, key);
   if (!isCurrent()) return false;
-  if (!useAppStore.getState().tasks.some(item => item.id === taskId)) {
-    const reminder = await localTask(task, user);
-    if (!isCurrent() || !await StorageService.ingestPushTask(reminder)) return false;
-    const tasks = await StorageService.loadLocalTasks();
-    if (!isCurrent()) return false;
-    useAppStore.setState({ tasks });
-  }
+  if (!useAppStore.getState().tasks.some(item => item.id === taskId)) return false;
   await receiveChatMessage(taskId, message);
   return isCurrent();
 }

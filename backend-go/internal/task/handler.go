@@ -250,10 +250,14 @@ func (h *Handler) getTaskDetails(w http.ResponseWriter, r *http.Request) {
 		utils.WriteError(w, http.StatusNotFound, "Task not found", nil)
 		return
 	}
-	comments, err := ListComments(r.Context(), h.pool, taskID)
-	if err != nil {
-		utils.WriteError(w, http.StatusInternalServerError, "Failed to fetch comments", err.Error())
-		return
+	comments := []Comment{}
+	if r.URL.Query().Get("comments") != "none" {
+		var err error
+		comments, err = ListComments(r.Context(), h.pool, taskID)
+		if err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to fetch comments", err.Error())
+			return
+		}
 	}
 	utils.WriteSuccess(w, http.StatusOK, map[string]any{"task": t, "comments": comments}, "", nil)
 }
