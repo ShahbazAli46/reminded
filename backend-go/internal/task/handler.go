@@ -9,6 +9,7 @@ import (
 
 	"reminder-backend-go/internal/chat"
 	"reminder-backend-go/internal/config"
+	"reminder-backend-go/internal/contact"
 	"reminder-backend-go/internal/fcm"
 	"reminder-backend-go/internal/media"
 	"reminder-backend-go/internal/middleware"
@@ -149,6 +150,19 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	if err := media.RegisterTaskMedia(r.Context(), tx, taskID, body.MediaObjectIDs); err != nil {
 		utils.WriteError(w, http.StatusInternalServerError, "Failed to link task media", nil)
 		return
+	}
+	if assigneeID.Valid && assigneeID.Int64 != user.UserID {
+		if _, err := tx.ExecContext(r.Context(),
+			`INSERT INTO contacts_relations (sender_id, receiver_id, status) VALUES (?, ?, 'pending')
+			 ON DUPLICATE KEY UPDATE status = CASE WHEN status IN ('accepted', 'blocked') THEN status ELSE 'pending' END,
+			 updated_at = CURRENT_TIMESTAMP`, user.UserID, assigneeID.Int64); err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to create contact request", nil)
+			return
+		}
+		if err := contact.PublishContactChange(r.Context(), tx, user.UserID, assigneeID.Int64); err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to publish contact request", nil)
+			return
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		utils.WriteError(w, http.StatusInternalServerError, "Failed to commit task", nil)
