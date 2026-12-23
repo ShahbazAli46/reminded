@@ -235,6 +235,18 @@ class ApiClient {
     return response.data;
   }
 
+  async getTaskComments(taskId: string, after?: string, limit = 50) {
+    const response = await this.client.get(`/v1/tasks/${encodeURIComponent(taskId)}/comments`, {
+      params: { ...(after ? { after } : {}), limit },
+    });
+    return response.data;
+  }
+
+  async getTaskComment(taskId: string, commentId: string) {
+    const response = await this.client.get(`/v1/tasks/${encodeURIComponent(taskId)}/comments/${encodeURIComponent(commentId)}`);
+    return response.data;
+  }
+
   // Tasks: Update Status (Lifecycle Handshake)
   async updateTaskStatus(
     taskId: string,

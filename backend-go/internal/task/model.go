@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -140,4 +143,91 @@ func ListComments(ctx context.Context, pool *sql.DB, taskID string) ([]Comment, 
 		comments = append(comments, c)
 	}
 	return comments, rows.Err()
+}
+
+func commentCursor(createdAt time.Time, id string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(createdAt.UTC().Format(time.RFC3339Nano) + "|" + id))
+}
+
+func parseCommentCursor(value string) (time.Time, string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil {
+		return time.Time{}, "", fmt.Errorf("invalid comment cursor")
+	}
+	parts := strings.SplitN(string(raw), "|", 2)
+	if len(parts) != 2 {
+		return time.Time{}, "", fmt.Errorf("invalid comment cursor")
+	}
+	at, err := time.Parse(time.RFC3339Nano, parts[0])
+	if err != nil || parts[1] == "" {
+		return time.Time{}, "", fmt.Errorf("invalid comment cursor")
+	}
+	return at, parts[1], nil
+}
+
+func ListCommentsPage(ctx context.Context, pool *sql.DB, taskID, after string, limit int) ([]Comment, string, bool, error) {
+	if limit < 1 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	args := []any{taskID}
+	query := `SELECT id, task_id, sender_id, is_system, message_type, encrypted_content, content_iv, voice_duration_seconds, read_state, created_at, updated_at
+		FROM task_comments WHERE task_id = ?`
+	if after != "" {
+		at, id, err := parseCommentCursor(after)
+		if err != nil {
+			return nil, "", false, err
+		}
+		query += ` AND (created_at > ? OR (created_at = ? AND id > ?))`
+		args = append(args, at, at, id)
+	}
+	if after != "" {
+		query += ` ORDER BY created_at ASC, id ASC LIMIT ?`
+	} else {
+		query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	}
+	args = append(args, limit+1)
+	rows, err := pool.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer rows.Close()
+	comments := make([]Comment, 0, limit)
+	for rows.Next() {
+		var c Comment
+		if err := rows.Scan(&c.ID, &c.TaskID, &c.SenderID, &c.IsSystem, &c.MessageType, &c.EncryptedContent, &c.ContentIV, &c.VoiceDurationSeconds, &c.ReadState, &c.CreatedAt, &c.UpdatedAt); err != nil {
+			return nil, "", false, err
+		}
+		comments = append(comments, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", false, err
+	}
+	hasMore := len(comments) > limit
+	if hasMore {
+		comments = comments[:limit]
+	}
+	if after == "" {
+		for left, right := 0, len(comments)-1; left < right; left, right = left+1, right-1 {
+			comments[left], comments[right] = comments[right], comments[left]
+		}
+	}
+	if len(comments) == 0 {
+		return comments, after, hasMore, nil
+	}
+	return comments, commentCursor(comments[len(comments)-1].CreatedAt, comments[len(comments)-1].ID), hasMore, nil
+}
+
+func FindComment(ctx context.Context, pool *sql.DB, taskID, commentID string) (*Comment, error) {
+	row := pool.QueryRowContext(ctx, `SELECT id, task_id, sender_id, is_system, message_type, encrypted_content, content_iv, voice_duration_seconds, read_state, created_at, updated_at
+		FROM task_comments WHERE task_id = ? AND id = ? LIMIT 1`, taskID, commentID)
+	var c Comment
+	if err := row.Scan(&c.ID, &c.TaskID, &c.SenderID, &c.IsSystem, &c.MessageType, &c.EncryptedContent, &c.ContentIV, &c.VoiceDurationSeconds, &c.ReadState, &c.CreatedAt, &c.UpdatedAt); err == sql.ErrNoRows {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return &c, nil
 }

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,6 +35,8 @@ func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config, fcmSvc
 		mux.Handle("GET "+prefix, auth(http.HandlerFunc(h.getTasks)))
 		mux.Handle("POST "+prefix, auth(http.HandlerFunc(h.createTask)))
 		mux.Handle("GET "+prefix+"/{id}", auth(http.HandlerFunc(h.getTaskDetails)))
+		mux.Handle("GET "+prefix+"/{id}/comments", auth(http.HandlerFunc(h.getCommentsPage)))
+		mux.Handle("GET "+prefix+"/{id}/comments/{commentId}", auth(http.HandlerFunc(h.getComment)))
 		mux.Handle("PUT "+prefix+"/{id}", auth(http.HandlerFunc(h.updateFields)))
 		mux.Handle("DELETE "+prefix+"/{id}", auth(http.HandlerFunc(h.deleteTask)))
 		mux.Handle("PATCH "+prefix+"/{id}/status", auth(http.HandlerFunc(h.updateStatus)))
@@ -42,6 +45,54 @@ func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config, fcmSvc
 		mux.Handle("POST "+prefix+"/{id}/notified-ack", auth(http.HandlerFunc(h.ackNotified)))
 		mux.Handle("POST "+prefix+"/{id}/comments", auth(http.HandlerFunc(h.postComment)))
 	}
+}
+
+func (h *Handler) getCommentsPage(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.UserFromContext(r.Context())
+	if !ok {
+		utils.WriteError(w, http.StatusUnauthorized, "Unauthorized", nil)
+		return
+	}
+	taskID := r.PathValue("id")
+	if t, err := FindByIDForUser(r.Context(), h.pool, taskID, user.UserID); err != nil || t == nil {
+		utils.WriteError(w, http.StatusNotFound, "Task not found", nil)
+		return
+	}
+	limit := 30
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			limit = parsed
+		}
+	}
+	comments, cursor, hasMore, err := ListCommentsPage(r.Context(), h.pool, taskID, r.URL.Query().Get("after"), limit)
+	if err != nil {
+		utils.WriteError(w, http.StatusBadRequest, "Invalid comments cursor", err.Error())
+		return
+	}
+	utils.WriteSuccess(w, http.StatusOK, map[string]any{"comments": comments, "cursor": cursor, "hasMore": hasMore}, "", nil)
+}
+
+func (h *Handler) getComment(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.UserFromContext(r.Context())
+	if !ok {
+		utils.WriteError(w, http.StatusUnauthorized, "Unauthorized", nil)
+		return
+	}
+	taskID := r.PathValue("id")
+	if t, err := FindByIDForUser(r.Context(), h.pool, taskID, user.UserID); err != nil || t == nil {
+		utils.WriteError(w, http.StatusNotFound, "Task not found", nil)
+		return
+	}
+	comment, err := FindComment(r.Context(), h.pool, taskID, r.PathValue("commentId"))
+	if err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to fetch comment", nil)
+		return
+	}
+	if comment == nil {
+		utils.WriteError(w, http.StatusNotFound, "Comment not found", nil)
+		return
+	}
+	utils.WriteSuccess(w, http.StatusOK, map[string]any{"comment": comment}, "", nil)
 }
 
 func (h *Handler) getTasks(w http.ResponseWriter, r *http.Request) {

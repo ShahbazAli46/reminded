@@ -32,11 +32,12 @@ import { AudioPlayer } from '../components/common/AudioPlayer';
 import { useAppAlert } from '../components/common/AppAlert';
 import { api } from '../services/apiClient';
 import { TaskPhoto } from '../components/tasks/TaskPhoto';
-import { ChatSocket } from '../services/chatSocket';
+import { ChatSocket, toChatMessage } from '../services/chatSocket';
 import { processChatNotification } from '../services/backgroundNotifications';
 import { CryptoService } from '../services/cryptoService';
 import { VoiceComposer, VoiceClip } from '../components/chat/VoiceComposer';
 import { prepareVoiceReply, cacheVoiceReply } from '../services/voiceReply';
+import { StorageService } from '../services/storageService';
 
 interface TaskDetailScreenProps {
   onBack?: () => void;
@@ -66,6 +67,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
   const showAlert = useAppAlert();
   const sending = useRef(false);
   const [isOtherTyping, setIsOtherTyping] = useState(false);
+  const [chatKeyReady, setChatKeyReady] = useState(false);
   const flatListRef = useRef<FlatList>(null);
   const chatSocketRef = useRef<ChatSocket | null>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -93,6 +95,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
     void CryptoService.loadTaskKey(currentTask.id).then((taskKey) => {
       if (disposed || !taskKey) return;
       taskKeyRef.current = taskKey;
+      setChatKeyReady(true);
       const chatSocket = new ChatSocket(currentTask.id, currentUser?.id, taskKey, {
         onMessage: (message) => receiveChatMessage(currentTask.id, message),
         onDelivered: (id) => receiveChatMessage(currentTask.id, id),
@@ -108,10 +111,34 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
       chatSocketRef.current?.close();
       chatSocketRef.current = null;
       taskKeyRef.current = null;
+      setChatKeyReady(false);
       setIsOtherTyping(false);
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
     };
   }, [currentTask?.id, authToken, currentUser?.id, receiveChatMessage]);
+
+  useEffect(() => {
+    if (!currentTask || !taskKeyRef.current || !currentUser) return;
+    let cancelled = false;
+    const taskId = currentTask.id;
+    const loadMissingMessages = async () => {
+      try {
+        const after = await StorageService.loadChatCursor(taskId);
+        const result = await api.getTaskComments(taskId, after, 50);
+        if (cancelled || !result?.success) return;
+        const rows = Array.isArray(result.data?.comments) ? result.data.comments : [];
+        const messages = await Promise.all(rows.map((row: Record<string, any>) =>
+          toChatMessage(row, currentUser.id, taskKeyRef.current!)));
+        if (cancelled) return;
+        await StorageService.mergeChatPage(taskId, messages, result.data?.cursor || after || '');
+        useAppStore.setState({ chatMessages: await StorageService.loadLocalChats() });
+      } catch (error) {
+        console.warn('[Chat] Could not fill message gap:', error);
+      }
+    };
+    void loadMissingMessages();
+    return () => { cancelled = true; };
+  }, [currentTask?.id, currentUser?.id, chatKeyReady]);
 
   useEffect(() => {
     const showSub = Keyboard.addListener('keyboardDidShow', () => {

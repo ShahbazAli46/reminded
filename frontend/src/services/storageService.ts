@@ -87,6 +87,7 @@ let accountGeneration = 0;
 const scoped = (key: string) => `user:${activeUserId ?? 'guest'}:${key}`;
 const SYNC_STATE_KEY = 'sync_state_v2';
 const CHAT_KEY = 'chat_messages_v2';
+const CHAT_CURSORS_KEY = 'chat_cursors_v1';
 const COMMENT_ACKS_KEY = 'pending_comment_acks_v1';
 type CommentAck = { taskId: string; commentId: string };
 
@@ -166,6 +167,24 @@ export const StorageService = {
         mergeComment(thread, update, taskId, pending);
       }
       return { values: { [key]: JSON.stringify(chats), [ackKey]: JSON.stringify(pending) }, result: thread };
+    });
+  },
+  async loadChatCursor(taskId: string): Promise<string | undefined> {
+    const cursors = parse<Record<string, string>>(await LocalDatabase.getItem(scoped(CHAT_CURSORS_KEY)), {});
+    return cursors[taskId];
+  },
+  async mergeChatPage(taskId: string, messages: ChatMessage[], cursor: string): Promise<void> {
+    const generation = accountGeneration;
+    const key = scoped(CHAT_KEY), cursorKey = scoped(CHAT_CURSORS_KEY), ackKey = scoped(COMMENT_ACKS_KEY);
+    await LocalDatabase.update([key, cursorKey, ackKey], values => {
+      if (!activeUserId || generation !== accountGeneration) throw new Error('Chat account changed');
+      const chats = parse<Record<string, ChatMessage[]>>(values[key], {});
+      const pending = parse<CommentAck[]>(values[ackKey], []);
+      const thread = chats[taskId] ||= [];
+      for (const message of messages) mergeComment(thread, message, taskId, pending);
+      const cursors = parse<Record<string, string>>(values[cursorKey], {});
+      if (cursor) cursors[taskId] = cursor;
+      return { values: { [key]: JSON.stringify(chats), [cursorKey]: JSON.stringify(cursors), [ackKey]: JSON.stringify(pending) }, result: undefined };
     });
   },
   async loadCommentAcks() {
