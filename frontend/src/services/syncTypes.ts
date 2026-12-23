@@ -26,6 +26,7 @@ export interface PreparedChange extends Omit<SyncChange, 'payload'> {
   taskId?: string;
   comment?: ChatMessage;
   request?: ReminderRequest;
+  acceptedTaskIds?: string[];
 }
 
 export function nextCursor(value: string): string {

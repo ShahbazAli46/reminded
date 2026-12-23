@@ -6,13 +6,13 @@ import (
 )
 
 // PublishContactChange places a relation snapshot in the receiver's cursor feed.
-func PublishContactChange(ctx context.Context, tx *sql.Tx, senderID, receiverID int64) error {
+func PublishContactChange(ctx context.Context, tx *sql.Tx, senderID, receiverID, feedUserID int64) error {
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO user_sync_state (user_id) VALUES (?) ON DUPLICATE KEY UPDATE user_id = VALUES(user_id)`, receiverID); err != nil {
+		`INSERT INTO user_sync_state (user_id) VALUES (?) ON DUPLICATE KEY UPDATE user_id = VALUES(user_id)`, feedUserID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE user_sync_state SET latest_sequence = latest_sequence + 1 WHERE user_id = ?`, receiverID); err != nil {
+		`UPDATE user_sync_state SET latest_sequence = latest_sequence + 1 WHERE user_id = ?`, feedUserID); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `
@@ -29,6 +29,6 @@ func PublishContactChange(ctx context.Context, tx *sql.Tx, senderID, receiverID 
 		JOIN contacts_relations r ON r.sender_id = ? AND r.receiver_id = ?
 		LEFT JOIN users sender ON sender.id = r.sender_id
 		LEFT JOIN users receiver ON receiver.id = r.receiver_id
-		WHERE s.user_id = ?`, senderID, receiverID, receiverID)
+		WHERE s.user_id = ?`, senderID, receiverID, feedUserID)
 	return err
 }

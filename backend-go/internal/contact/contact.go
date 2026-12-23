@@ -156,6 +156,12 @@ func handleRespond(pool *sql.DB) http.HandlerFunc {
 				}
 			}
 		}
+		if req.Action == "accept" {
+			if err := PublishContactChange(r.Context(), tx, req.SenderID, authUser.UserID, req.SenderID); err != nil {
+				utils.WriteError(w, http.StatusInternalServerError, "Failed to publish request acceptance", nil)
+				return
+			}
+		}
 		if err := tx.Commit(); err != nil {
 			utils.WriteError(w, http.StatusInternalServerError, "Failed to save request response", nil)
 			return

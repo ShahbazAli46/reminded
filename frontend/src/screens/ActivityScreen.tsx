@@ -15,7 +15,7 @@ const icons: Record<Item['kind'], keyof typeof Ionicons.glyphMap> = {
   message: 'chatbubble-outline', voice: 'mic-outline', request: 'person-add-outline',
   assigned: 'notifications-outline', confirmation: 'checkmark-circle-outline',
   completed: 'checkmark-done-outline', cancelled: 'close-outline', rescheduled: 'calendar-outline',
-  reopened: 'refresh-outline', declined: 'remove-circle-outline',
+  reopened: 'refresh-outline', declined: 'remove-circle-outline', accepted: 'checkmark-circle-outline',
 };
 function description(item: Item) {
   switch (item.kind) {
@@ -29,6 +29,7 @@ function description(item: Item) {
     case 'rescheduled': return 'changed the schedule';
     case 'reopened': return 'reopened a reminder';
     case 'declined': return 'declined a reminder';
+    case 'accepted': return 'accepted a reminder';
   }
 }
 function relativeTime(at: number, now: number) {

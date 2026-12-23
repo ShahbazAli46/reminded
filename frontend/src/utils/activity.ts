@@ -6,7 +6,7 @@ import { reminderDirection } from './reminders';
 export const activityWindow = 30 * 86400000;
 export type TaskEvent = {
   id: string;
-  kind: 'confirmation' | 'completed' | 'cancelled' | 'rescheduled' | 'reopened' | 'declined';
+  kind: 'confirmation' | 'completed' | 'cancelled' | 'rescheduled' | 'reopened' | 'declined' | 'accepted';
   at: number;
 };
 export type ActivityItem = {

@@ -295,6 +295,18 @@ export const StorageService = {
         } else if (change.entity === 'contact') {
           if (change.request && !jobs.some((job) => job.kind === 'contact' && job.entityId === change.id)) requests.set(change.id, change.request);
           else requests.delete(change.id);
+          if (change.acceptedTaskIds?.length) {
+            for (const taskId of change.acceptedTaskIds) {
+              const task = tasks.get(taskId);
+              if (!task) continue;
+              const at = Date.parse(change.raw?.updated_at || '') || Date.now();
+              const history = task.activityHistory || [];
+              if (!history.some(event => event.kind === 'accepted' && event.id.endsWith(':' + change.sequence))) {
+                task.activityHistory = [...history, { id: 'accepted:' + change.sequence, kind: 'accepted', at }];
+                tasks.set(taskId, task);
+              }
+            }
+          }
         }
       }
       syncState.cursor = page.cursor;

@@ -159,7 +159,7 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 			utils.WriteError(w, http.StatusInternalServerError, "Failed to create contact request", nil)
 			return
 		}
-		if err := contact.PublishContactChange(r.Context(), tx, user.UserID, assigneeID.Int64); err != nil {
+		if err := contact.PublishContactChange(r.Context(), tx, user.UserID, assigneeID.Int64, assigneeID.Int64); err != nil {
 			utils.WriteError(w, http.StatusInternalServerError, "Failed to publish contact request", nil)
 			return
 		}

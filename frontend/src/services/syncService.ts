@@ -125,6 +125,10 @@ export async function syncUserData(
           taskTitle: 'Permission to send reminders', taskDetails: 'This person wants to send you reminders.',
           taskDueDate: '', taskPriority: 'Medium', requestedAt: new Date(row.created_at).toLocaleDateString(),
         };
+      } else if (change.entity === 'contact' && row && row.status === 'accepted' && Number(row.sender_id) === user.id) {
+        prepared.acceptedTaskIds = Object.values(rawTasks)
+          .filter(task => Number(task.creator_id) === user.id && Number(task.assignee_id) === Number(row.receiver_id))
+          .map(task => String(task.id));
       }
       changes.push(prepared);
     }
