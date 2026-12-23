@@ -319,6 +319,8 @@ class ApiClient {
       encryptedContent: string;
       contentIv: string;
       voiceDurationSeconds?: number | null;
+      mediaObjectId?: string;
+      mediaUploadProof?: string;
     }
   ) {
     const response = await this.client.post(`/v1/tasks/${taskId}/comments`, data);

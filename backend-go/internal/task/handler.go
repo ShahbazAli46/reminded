@@ -448,6 +448,8 @@ func (h *Handler) postComment(w http.ResponseWriter, r *http.Request) {
 		EncryptedContent     string `json:"encryptedContent"`
 		ContentIV            string `json:"contentIv"`
 		VoiceDurationSeconds *int   `json:"voiceDurationSeconds"`
+		MediaObjectID        string `json:"mediaObjectId"`
+		MediaUploadProof     string `json:"mediaUploadProof"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		utils.WriteError(w, http.StatusBadRequest, "Invalid request body", err.Error())
@@ -465,14 +467,36 @@ func (h *Handler) postComment(w http.ResponseWriter, r *http.Request) {
 	if commentID == "" {
 		commentID = newUUID()
 	}
+	if body.MediaObjectID != "" {
+		if msgType != "voice" || !media.ValidUploads(h.cfg.JWTSecret, user.UserID, []string{body.MediaObjectID}, map[string]string{body.MediaObjectID: body.MediaUploadProof}) {
+			utils.WriteError(w, http.StatusBadRequest, "Invalid voice media reference", nil)
+			return
+		}
+	}
 
-	_, err = h.pool.ExecContext(r.Context(),
+	tx, err := h.pool.BeginTx(r.Context(), nil)
+	if err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to save comment", nil)
+		return
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(r.Context(),
 		`INSERT INTO task_comments (id, task_id, sender_id, is_system, message_type, encrypted_content, content_iv, voice_duration_seconds, read_state)
 		 VALUES (?, ?, ?, 0, ?, ?, ?, ?, 'sent')`,
 		commentID, taskID, user.UserID, msgType, body.EncryptedContent, body.ContentIV, body.VoiceDurationSeconds,
 	)
 	if err != nil {
 		utils.WriteError(w, http.StatusInternalServerError, "Failed to post comment", err.Error())
+		return
+	}
+	if body.MediaObjectID != "" {
+		if err := media.RegisterTaskMedia(r.Context(), tx, taskID, []string{body.MediaObjectID}); err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to attach voice media", nil)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to save comment", nil)
 		return
 	}
 

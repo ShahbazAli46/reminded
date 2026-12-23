@@ -2,6 +2,7 @@ import { api } from './apiClient';
 import { cacheVoiceReply } from './voiceReply';
 import { CryptoService } from './cryptoService';
 import type { ChatMessage } from '../components/chat/ChatBubble';
+import { fromByteArray } from 'base64-js';
 
 type ChatSocketEvent =
   | { type: 'chat:ready'; taskId: string }
@@ -25,9 +26,19 @@ export async function toChatMessage(row: Record<string, any>, currentUserId?: nu
   const ciphertext = row.encrypted_content || row.encryptedContent;
   if (!taskKey || !row.content_iv || !ciphertext) throw new Error('Missing encrypted chat content');
   const plaintext = await CryptoService.decryptText(ciphertext, row.content_iv, taskKey);
-  const content = (row.message_type || row.messageType) === 'voice' && plaintext.startsWith('{')
-    ? await cacheVoiceReply(row.task_id || row.taskId, ciphertext, row.content_iv, plaintext)
-    : plaintext;
+  let content = plaintext;
+  if ((row.message_type || row.messageType) === 'voice' && plaintext.startsWith('{')) {
+    const metadata = JSON.parse(plaintext);
+    if (metadata.storage === 'r2' && metadata.objectId && metadata.mediaIv) {
+      const response = await api.createMediaDownloadUrl(row.task_id || row.taskId, metadata.objectId);
+      const download = await fetch(response.data.downloadUrl);
+      if (!download.ok) throw new Error('Could not download voice media');
+      const audio = await CryptoService.decryptBytes(new Uint8Array(await download.arrayBuffer()), metadata.mediaIv, taskKey);
+      content = `data:audio/${metadata.format === 'webm' ? 'webm' : 'mp4'};base64,${fromByteArray(audio)}`;
+    } else {
+      content = await cacheVoiceReply(row.task_id || row.taskId, ciphertext, row.content_iv, plaintext);
+    }
+  }
 
   return {
     id: String(row.id),

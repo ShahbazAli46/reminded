@@ -37,6 +37,7 @@ import { processChatNotification } from '../services/backgroundNotifications';
 import { CryptoService } from '../services/cryptoService';
 import { VoiceComposer, VoiceClip } from '../components/chat/VoiceComposer';
 import { prepareVoiceReply, cacheVoiceReply } from '../services/voiceReply';
+import { encryptAndUploadMedia } from '../services/encryptedMediaService';
 import { StorageService } from '../services/storageService';
 
 interface TaskDetailScreenProps {
@@ -239,9 +240,15 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
       if (!isCurrent()) return;
       const localContent = await cacheVoiceReply(taskId, encrypted.ciphertext, encrypted.iv, content);
       if (!isCurrent()) return;
+      const media = await encryptAndUploadMedia(taskId, voiceReply.uri, taskKey);
+      const metadata = await CryptoService.encryptText(JSON.stringify({
+        storage: 'r2', objectId: media.objectId, mediaIv: media.iv,
+        format: Platform.OS === 'web' ? 'webm' : 'm4a', peaks: voiceReply.peaks,
+      }), taskKey);
       const result = await api.postComment(taskId, {
-        messageType: 'voice', encryptedContent: encrypted.ciphertext, contentIv: encrypted.iv,
+        messageType: 'voice', encryptedContent: metadata.ciphertext, contentIv: metadata.iv,
         voiceDurationSeconds: Math.max(1, Math.round(voiceReply.durationMs / 1000)),
+        mediaObjectId: media.objectId, mediaUploadProof: media.uploadProof,
       });
       if (!isCurrent()) return;
       if (!result?.success || !result.data?.id) throw new Error('Voice reply not saved');
