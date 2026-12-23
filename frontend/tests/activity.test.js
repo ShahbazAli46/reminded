@@ -33,3 +33,9 @@ test('records reschedules and confirmations once and ignores local echoes and de
   expect(taskEvents(changed, { ...changed, deliveryStatus: 'opened' }, '78', now)).toEqual(changed.activityHistory);
   expect(taskEvents(task, { ...task, status: 'Done, pending confirmation' }, '79', now)).toEqual([]);
 });
+
+test('read requests remain pending beyond the activity window', () => {
+  const request = { id: 'r', senderName: 'Sara', createdAt: date(-activityWindow - 1) };
+  expect(buildActivity([], {}, [request], '123', { 'request:r': now }, now))
+    .toMatchObject([{ id: 'request:r', unread: false }]);
+});

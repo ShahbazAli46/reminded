@@ -643,9 +643,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     const generation = StorageService.getAccountGeneration();
     const existing = get().tasks.find((task) => task.id === taskId);
     if (!existing) return;
-    const statusMap: Partial<Record<TaskStatus, 'upcoming' | 'pending' | 'done_pending_confirmation' | 'completed' | 'cancelled'>> = {
+    const statusMap: Partial<Record<TaskStatus, 'upcoming' | 'pending' | 'done_pending_confirmation' | 'completed' | 'cancelled' | 'declined'>> = {
       Upcoming: 'upcoming', Pending: 'pending', 'Done, pending confirmation': 'done_pending_confirmation',
-      Completed: 'completed', Cancelled: 'cancelled',
+      Completed: 'completed', Cancelled: 'cancelled', Declined: 'declined',
     };
     const isDone = newStatus === 'Completed' || newStatus === 'Cancelled';
     const task = { ...existing, status: newStatus, completedAt: isDone ? new Date().toISOString() : undefined };

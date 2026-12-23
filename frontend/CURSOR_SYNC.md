@@ -14,7 +14,7 @@ If a status update gets an explicit “Task not found” response (400 or 404) a
 
 ## Rollout and limits
 
-- Deploy the cursor-aware backend and its schema changes together with this app. See `../backend/CURSOR_SYNC.md`. Database changes have not been applied by this implementation session.
+- Deploy the Go backend and `../backend-go/schema.sql` together with this app. Database changes have not been applied by this implementation session.
 - SQLite and NetInfo are new native dependencies. Rebuild the native app; existing installed binaries need an updated build. Dependencies were installed with the project's Bun workflow; npm and Bun lockfiles include the new libraries.
 - Initial restoration currently replays retained server history in bounded pages; there is no compact recent-history snapshot or server-feed expiry yet. The one-time backend import of existing records can be substantial. Local projections currently use JSON records in SQLite/IndexedDB; per-entity local tables are a future scaling improvement for very large accounts.
 - Attachment URLs and voice metadata sync; media files are not downloaded for offline use. Existing encrypted messages still require a usable task key. Their encrypted source is retained; new-device key recovery is a separate unfinished feature.

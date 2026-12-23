@@ -69,7 +69,7 @@ export default function App() {
         return;
       }
       if (data?.taskId && store.tasks.some((task) => task.id === data.taskId)) store.selectTask(data.taskId);
-      else if (['new_request', 'contact_request', 'requests'].includes(data?.type)) store.navigateTo('Requests');
+      else if (['new_request', 'contact_request', 'requests'].includes(data?.type)) store.navigateTo('Activity');
       else store.navigateTo('TaskList');
     };
     ready.then(async () => {

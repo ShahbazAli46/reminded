@@ -147,7 +147,7 @@ CREATE TABLE IF NOT EXISTS `tasks` (
   `encrypted_payload` MEDIUMTEXT DEFAULT NULL,
   `payload_iv` VARCHAR(64) DEFAULT NULL,
   `priority` ENUM('low', 'medium', 'high', 'urgent') NOT NULL DEFAULT 'medium',
-  `status` ENUM('upcoming', 'pending', 'done_pending_confirmation', 'completed', 'cancelled') NOT NULL DEFAULT 'upcoming',
+  `status` ENUM('upcoming', 'pending', 'done_pending_confirmation', 'completed', 'cancelled', 'declined') NOT NULL DEFAULT 'upcoming',
   `due_at` DATETIME NOT NULL,
   `remind_before` JSON DEFAULT NULL,
   `repeat_pattern` ENUM('none', 'daily', 'weekly', 'monthly') NOT NULL DEFAULT 'none',

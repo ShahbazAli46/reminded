@@ -118,7 +118,7 @@ export const TaskListScreen: React.FC = () => {
           <Text style={[styles.compactNoticeText, { color: colors.primary }]}>No date · {undatedCount}</Text>
         </TouchableOpacity>}
         {pendingRequests.length > 0 && <TouchableOpacity style={[styles.compactNotice, { borderColor: colors.borderDefault, backgroundColor: colors.bgSurface }]}
-          onPress={() => navigateTo('Requests')} accessibilityRole="button" accessibilityLabel={`Review ${pendingRequests.length} ${pendingRequests.length === 1 ? 'person who wants' : 'people who want'} to send reminders`}>
+          onPress={() => navigateTo('Activity')} accessibilityRole="button" accessibilityLabel={`Review ${pendingRequests.length} ${pendingRequests.length === 1 ? 'person who wants' : 'people who want'} to send reminders`}>
           <Text style={[styles.compactNoticeText, { color: colors.textPrimary }]}>{pendingRequests.length} {pendingRequests.length === 1 ? 'request' : 'requests'}</Text>
         </TouchableOpacity>}
       </View>}

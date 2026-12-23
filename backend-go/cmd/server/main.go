@@ -29,7 +29,7 @@ import (
 
 func main() {
 	initDB := flag.Bool("init-db", false, "Initialize database schema before starting")
-	schemaPath := flag.String("schema", "../backend/src/database/schema.sql", "Path to schema.sql")
+	schemaPath := flag.String("schema", "schema.sql", "Path to schema.sql")
 	flag.Parse()
 
 	cfg, err := config.Load()

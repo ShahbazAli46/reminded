@@ -1,5 +1,9 @@
 # Reminder++ Project Progress & Roadmap
 
+## Backend note
+
+The active backend is `backend-go`. The former Node.js backend was removed. Older milestone notes below may mention TypeScript filenames from the previous implementation and are historical only.
+
 ## Checkpoint for later device testing — November 15, 2026
 
 - Calendar views, compact Home controls, development sample reminders, and multiple-day reminder creation/API changes are saved together for later user testing. Manual acceptance testing is pending.

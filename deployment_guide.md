@@ -51,12 +51,12 @@ openssl rand -hex 32
 
 ## 2. Database Setup & Schema Migration
 
-1. **Initialize the schema & idempotent migrations** (`backend/src/database/schema.sql` and `backend/src/database/init.ts`):
+1. **Initialize the schema** (`backend-go/schema.sql`):
    ```bash
-   cd backend
-   bun run db:init
+   cd backend-go
+   go run ./cmd/server --init-db --schema schema.sql
    ```
-   This creates the database (if permitted), applies `schema.sql` (`app_controls`, `users`, `otps`, `user_devices`, `tasks`, `task_comments`, `task_media`, `contacts_relations`, `user_sync_state`, `user_sync_changes`, `sync_phone_locks`), and runs idempotent column/index migrations.
+   This applies the Go backend schema and the task-status migration.
 
 2. **TLS & Encryption-at-Rest Recommendations**:
    - **In transit**: Enable TLS (`ssl: { rejectUnauthorized: true }`) on the MySQL connection if the database is on a separate host.
@@ -67,13 +67,13 @@ openssl rand -hex 32
 
 ## 3. Backend Build & Run Commands
 
-From `backend/package.json`:
+From `backend-go/go.mod`:
 ```bash
-cd backend
-bun install --frozen-lockfile
+cd backend-go
+go build -o reminder-backend ./cmd/server
 
-# Build for Node target (outputs to dist/server.js)
-bun run build
+# Start the Go API
+./reminder-backend
 
 # Start directly with Bun
 bun run start

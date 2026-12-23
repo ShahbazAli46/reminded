@@ -101,8 +101,63 @@ func handleRespond(pool *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if err := setRelation(pool, req.SenderID, authUser.UserID, status); err != nil {
+		tx, err := pool.BeginTx(r.Context(), nil)
+		if err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to start request response", nil)
+			return
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(r.Context(),
+			`INSERT INTO contacts_relations (sender_id, receiver_id, status) VALUES (?, ?, ?)
+			 ON DUPLICATE KEY UPDATE status = VALUES(status), updated_at = CURRENT_TIMESTAMP`,
+			req.SenderID, authUser.UserID, status); err != nil {
 			utils.WriteError(w, http.StatusBadRequest, "Failed to respond to request", nil)
+			return
+		}
+		if req.Action == "decline" || req.Action == "block" {
+			rows, err := tx.QueryContext(r.Context(),
+				`SELECT id FROM tasks WHERE creator_id = ? AND assignee_id = ? AND status IN ('upcoming', 'pending')`,
+				req.SenderID, authUser.UserID)
+			if err != nil {
+				utils.WriteError(w, http.StatusInternalServerError, "Failed to find related tasks", nil)
+				return
+			}
+			var taskIDs []string
+			for rows.Next() {
+				var taskID string
+				if err := rows.Scan(&taskID); err != nil {
+					rows.Close()
+					utils.WriteError(w, http.StatusInternalServerError, "Failed to read related tasks", nil)
+					return
+				}
+				taskIDs = append(taskIDs, taskID)
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				utils.WriteError(w, http.StatusInternalServerError, "Failed to read related tasks", nil)
+				return
+			}
+			rows.Close()
+			if _, err := tx.ExecContext(r.Context(),
+				`UPDATE tasks SET status = 'declined', completed_at = CURRENT_TIMESTAMP
+				 WHERE creator_id = ? AND assignee_id = ? AND status IN ('upcoming', 'pending')`,
+				req.SenderID, authUser.UserID); err != nil {
+				utils.WriteError(w, http.StatusInternalServerError, "Failed to decline related tasks", nil)
+				return
+			}
+			for _, taskID := range taskIDs {
+				if err := publishTaskChange(r.Context(), tx, req.SenderID, taskID); err != nil {
+					utils.WriteError(w, http.StatusInternalServerError, "Failed to publish task decline", nil)
+					return
+				}
+				if err := publishTaskChange(r.Context(), tx, authUser.UserID, taskID); err != nil {
+					utils.WriteError(w, http.StatusInternalServerError, "Failed to publish task decline", nil)
+					return
+				}
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to save request response", nil)
 			return
 		}
 

@@ -12,7 +12,7 @@ import type { ChatMessage } from '../components/chat/ChatBubble';
 
 const statuses: Record<string, TaskItem['status']> = {
   upcoming: 'Upcoming', pending: 'Pending', done_pending_confirmation: 'Done, pending confirmation',
-  completed: 'Completed', cancelled: 'Cancelled',
+  completed: 'Completed', cancelled: 'Cancelled', declined: 'Declined',
 };
 
 export async function localTask(row: Record<string, any>, user: UserProfile): Promise<TaskItem> {
@@ -39,7 +39,7 @@ export async function localTask(row: Record<string, any>, user: UserProfile): Pr
     remindBefore: Array.isArray(row.remind_before) ? row.remind_before
       : typeof row.remind_before === 'string' ? JSON.parse(row.remind_before) : ['15 min', '5 min'],
     repeatPattern: row.repeat_pattern || 'none',
-    completedAt: status === 'Completed' || status === 'Cancelled' ? row.updated_at : undefined,
+    completedAt: status === 'Completed' || status === 'Cancelled' || status === 'Declined' ? row.updated_at : undefined,
     priority: row.priority === 'high' || row.priority === 'urgent' ? 'High' : row.priority === 'low' ? 'Low' : 'Medium',
     deliveryStatus: row.read_state || 'sent',
     attachmentName: privateContent.attachment?.fileName || privateContent.attachmentName || undefined,

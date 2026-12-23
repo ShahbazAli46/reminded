@@ -1,3 +1,4 @@
+import { PendingRequests } from '../components/tasks/PendingRequests';
 import React, { useEffect, useMemo, useState } from 'react';
 import { AppState, Platform, SafeAreaView, SectionList, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -39,7 +40,7 @@ function relativeTime(at: number, now: number) {
 }
 
 export const ActivityScreen: React.FC = () => {
-  const { tasks, pendingRequests, navigateTo, selectTask, approveRequest, declineRequest, updateTaskStatus } = useAppStore();
+  const { tasks, selectTask, updateTaskStatus } = useAppStore();
   const { items, markRead, markAllRead } = useActivity();
   const { colors } = useTheme();
   const [filter, setFilter] = useState<Filter>('All');
@@ -57,6 +58,7 @@ export const ActivityScreen: React.FC = () => {
       { title: 'Today', data: [] }, { title: 'Yesterday', data: [] }, { title: 'Earlier', data: [] },
     ];
     items.forEach(item => {
+      if (item.kind === 'request') return;
       const message = item.kind === 'message' || item.kind === 'voice';
       if ((filter === 'Unread' && !item.unread) || (filter === 'Messages' && !message) || (filter === 'Updates' && message)) return;
       groups[item.at >= today.getTime() ? 0 : item.at >= yesterday.getTime() ? 1 : 2].data.push(item);
@@ -65,14 +67,12 @@ export const ActivityScreen: React.FC = () => {
   }, [items, filter, now]);
   const open = (item: Item) => {
     markRead(item.id);
-    if (item.kind === 'request') navigateTo('Requests');
-    else if (item.taskId && tasks.some(task => task.id === item.taskId)) selectTask(item.taskId);
+    if (item.taskId && tasks.some(task => task.id === item.taskId)) selectTask(item.taskId);
   };
   const renderItem = ({ item }: { item: Item }) => {
-    const request = item.requestId ? pendingRequests.find(request => request.id === item.requestId) : undefined;
     const task = tasks.find(task => task.id === item.taskId);
     const canConfirm = item.kind === 'confirmation' && task?.isCreatedByMe && task.status === 'Done, pending confirmation';
-    const canOpen = item.kind === 'request' || !!task;
+    const canOpen = !!task;
     const initials = item.name.trim().split(/\s+/).map(word => word[0]).join('').slice(0, 2).toUpperCase();
     return <View style={[styles.row, { borderBottomColor: colors.borderLight, backgroundColor: item.unread ? colors.bgCard : 'transparent' }]}>
       <TouchableOpacity onPress={() => open(item)} disabled={!canOpen} accessibilityRole={canOpen ? 'button' : undefined}
@@ -93,17 +93,7 @@ export const ActivityScreen: React.FC = () => {
           {item.unread && <View style={[styles.unreadDot, { backgroundColor: colors.primary }]} />}
         </View>
       </TouchableOpacity>
-      {(!!request || canConfirm) && <View style={styles.actions}>
-        {!!request && <>
-          <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Accept request from ${item.name}`}
-            onPress={() => { approveRequest(request.id); markRead(item.id); }} style={[styles.action, { backgroundColor: colors.primaryLight }]}>
-            <Text style={[styles.actionLabel, { color: colors.primaryDark }]}>Accept</Text>
-          </TouchableOpacity>
-          <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Decline request from ${item.name}`}
-            onPress={() => { declineRequest(request.id); markRead(item.id); }} style={[styles.action, { borderColor: colors.borderDefault, borderWidth: 1 }]}>
-            <Text style={[styles.actionLabel, { color: colors.textSecondary }]}>Decline</Text>
-          </TouchableOpacity>
-        </>}
+      {canConfirm && <View style={styles.actions}>
         {canConfirm && <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Confirm completion of ${item.title}`}
           onPress={() => { updateTaskStatus(task!.id, 'Completed'); markRead(item.id); }} style={[styles.action, { backgroundColor: colors.primaryLight }]}>
           <Ionicons name="checkmark" size={14} color={colors.primaryDark} />
@@ -135,14 +125,15 @@ export const ActivityScreen: React.FC = () => {
       </TouchableOpacity>)}
     </View>
     <SectionList sections={sections} keyExtractor={item => item.id} renderItem={renderItem} stickySectionHeadersEnabled={false}
-      showsVerticalScrollIndicator={false} contentContainerStyle={[styles.content, !sections.length && styles.emptyContent]}
+      showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}
+      ListHeaderComponent={<PendingRequests now={now} markRead={markRead} formatTime={relativeTime} />}
       renderSectionHeader={({ section }) => <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.textSecondary }]}>{section.title}</Text>}
       ListEmptyComponent={<View style={styles.empty}>
         <View style={[styles.emptyIcon, { backgroundColor: colors.primaryLight }]}>
           <Ionicons name={filter === 'Unread' ? 'checkmark-done-outline' : 'time-outline'} size={26} color={colors.primary} />
         </View>
-        <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>{filter === 'Unread' ? 'You’re all caught up' : filter === 'Messages' ? 'No messages yet' : 'Nothing to catch up on'}</Text>
-        <Text style={[styles.emptyText, { color: colors.textSecondary }]}>{filter === 'Unread' ? 'New activity will appear here.' : 'Replies, requests, and reminder updates will appear here.'}</Text>
+        <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>{filter === 'Unread' ? 'No unread timeline updates' : filter === 'Messages' ? 'No messages yet' : 'No other updates'}</Text>
+        <Text style={[styles.emptyText, { color: colors.textSecondary }]}>{filter === 'Unread' ? 'New activity will appear here.' : 'Replies and reminder updates will appear here.'}</Text>
       </View>} />
     <BottomTabBar />
   </SafeAreaView>;
@@ -177,8 +168,7 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', gap: 8, paddingLeft: 66, paddingRight: 20, paddingBottom: 12 },
   action: { minHeight: 36, paddingHorizontal: 12, borderRadius: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5 },
   actionLabel: { fontSize: 11, lineHeight: 16, fontFamily: 'Roboto_500Medium' },
-  emptyContent: { flexGrow: 1, justifyContent: 'center' },
-  empty: { alignItems: 'center', paddingHorizontal: 44, paddingBottom: 70 },
+  empty: { paddingTop: 50, alignItems: 'center', paddingHorizontal: 44, paddingBottom: 70 },
   emptyIcon: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
   emptyTitle: { fontSize: 15, lineHeight: 22, fontFamily: 'Roboto_500Medium', textAlign: 'center' },
   emptyText: { fontSize: 12, lineHeight: 19, textAlign: 'center', marginTop: 5, maxWidth: 245 },

@@ -52,5 +52,10 @@ func InitSchema(pool *sql.DB, schemaPath string) error {
 	if _, err := pool.Exec(string(raw)); err != nil {
 		return fmt.Errorf("exec schema: %w", err)
 	}
+	// CREATE TABLE IF NOT EXISTS does not update an existing tasks enum.
+	// Keep the migration here so existing Go deployments can accept declined tasks.
+	if _, err := pool.Exec(`ALTER TABLE tasks MODIFY COLUMN status ENUM('upcoming', 'pending', 'done_pending_confirmation', 'completed', 'cancelled', 'declined') NOT NULL DEFAULT 'upcoming'`); err != nil {
+		return fmt.Errorf("migrate task status enum: %w", err)
+	}
 	return nil
 }

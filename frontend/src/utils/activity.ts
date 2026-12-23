@@ -37,7 +37,7 @@ export function buildActivity(tasks: TaskItem[], chats: Record<string, ChatMessa
   const items: ActivityItem[] = [];
   const cutoff = now - activityWindow;
   const push = (item: Omit<ActivityItem, 'unread' | 'count'>, count = 1) => {
-    if (item.at >= cutoff) items.push({ ...item, count, unread: !read[item.id] });
+    if (item.kind === 'request' || item.at >= cutoff) items.push({ ...item, count, unread: !read[item.id] });
   };
   for (const request of requests) {
     push({ id: 'request:' + request.id, kind: 'request', requestId: request.id, name: request.senderName,
