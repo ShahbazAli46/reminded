@@ -65,6 +65,7 @@ export async function restoreLocalPhoto(account: number | null, taskId: string, 
   if (!key) throw new Error('Task key unavailable');
   const encrypted = await encryptLocalFile(uri, key);
   await TaskPhotoStore.save(account, taskId, reference, encrypted.iv, encrypted.ciphertext);
+  decodedPhotoCache.delete(memoryPhotoKey(account, taskId, reference));
 }
 
 function imageUri(bytes: Uint8Array) {
@@ -73,15 +74,53 @@ function imageUri(bytes: Uint8Array) {
   return `data:image/${type};base64,${fromByteArray(bytes)}`;
 }
 
+const MAX_MEMORY_PHOTOS = 8;
+const decodedPhotoCache = new Map<string, string>();
 const loadingPhotos = new Map<string, Promise<string>>();
+
+function memoryPhotoKey(account: number | null, taskId: string, iv: string): string {
+  return JSON.stringify([account, taskId, iv]);
+}
+
+function rememberDecodedPhoto(key: string, uri: string): void {
+  decodedPhotoCache.delete(key);
+  decodedPhotoCache.set(key, uri);
+  if (decodedPhotoCache.size > MAX_MEMORY_PHOTOS) {
+    const oldest = decodedPhotoCache.keys().next().value;
+    if (oldest !== undefined) decodedPhotoCache.delete(oldest);
+  }
+}
+
+export function getCachedTaskPhotoUri(account: number | null, taskId: string, iv: string): string | null {
+  const key = memoryPhotoKey(account, taskId, iv);
+  const hit = decodedPhotoCache.get(key);
+  if (!hit) return null;
+  // Refresh LRU position
+  decodedPhotoCache.delete(key);
+  decodedPhotoCache.set(key, hit);
+  return hit;
+}
+
+export function clearTaskPhotoMemoryCache(): void {
+  decodedPhotoCache.clear();
+}
 
 export function loadTaskPhoto(
   account: number | null, taskId: string, iv: string, objectId?: string,
 ): Promise<string> {
+  const memKey = memoryPhotoKey(account, taskId, iv);
+  const cached = getCachedTaskPhotoUri(account, taskId, iv);
+  if (cached) return Promise.resolve(cached);
+
   const id = JSON.stringify([account, taskId, iv, objectId]);
   const pending = loadingPhotos.get(id);
   if (pending) return pending;
-  const request = readTaskPhoto(account, taskId, iv, objectId).finally(() => loadingPhotos.delete(id));
+  const request = readTaskPhoto(account, taskId, iv, objectId)
+    .then((uri) => {
+      rememberDecodedPhoto(memKey, uri);
+      return uri;
+    })
+    .finally(() => loadingPhotos.delete(id));
   loadingPhotos.set(id, request);
   return request;
 }

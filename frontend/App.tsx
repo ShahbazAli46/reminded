@@ -117,7 +117,7 @@ export default function App() {
     };
   }, []);
 
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     PlusJakartaSans_400Regular,
     PlusJakartaSans_500Medium,
     PlusJakartaSans_600SemiBold,
@@ -127,13 +127,17 @@ export default function App() {
     Roboto_700Bold,
   });
 
-  if (!fontsLoaded) {
+  React.useEffect(() => {
+    if (fontError) console.warn('[Fonts] Failed to load custom fonts:', fontError);
+  }, [fontError]);
+
+  if (!fontsLoaded && !fontError) {
     return <View style={[styles.appContainer, { backgroundColor: isDark ? '#0B141A' : '#FFFFFF' }]} />;
   }
 
   return (
     <View style={[styles.appContainer, { backgroundColor: isDark ? '#0B141A' : '#FFFFFF' }]}>
-      <StatusBar style={isDark ? 'light' : 'dark'} />
+      <StatusBar style={isDark ? 'light' : 'dark'} backgroundColor="transparent" translucent />
       <AppAlertProvider>
         <AppNavigator />
         <IncomingTaskToast />

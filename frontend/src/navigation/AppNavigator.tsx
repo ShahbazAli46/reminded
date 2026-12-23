@@ -124,10 +124,10 @@ export const AppNavigator: React.FC = () => {
   const panResponder = useRef(
     PanResponder.create({
       onMoveShouldSetPanResponder: (_, gestureState) => {
-        // Only activate if horizontal swipe to the right starting from left edge
+        // Only activate if horizontal swipe to the right starting from the left edge
         const isHorizontal = Math.abs(gestureState.dx) > Math.abs(gestureState.dy) * 2;
         const isSwipingRight = gestureState.dx > 15;
-        return isHorizontal && isSwipingRight && gestureState.x0 < SCREEN_WIDTH * 0.35;
+        return isHorizontal && isSwipingRight && gestureState.x0 < 28;
       },
       onPanResponderMove: (_, gestureState) => {
         if (gestureState.dx > 0) {

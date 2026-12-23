@@ -1,4 +1,6 @@
 import { api } from './apiClient';
+import { decodeReply } from '../utils/chatReply';
+import { decodeFileAttachment } from '../utils/chatFile';
 import { cacheVoiceReply } from './voiceReply';
 import { StorageService } from './storageService';
 import { NotificationService, formatLocalDueDate } from './notificationService';
@@ -100,13 +102,18 @@ export async function syncUserData(
         } else delete rawTasks[change.id];
       } else if (change.entity === 'comment' && row) {
         prepared.taskId = String(row.task_id);
-        let content = await decryptContent(row, rawTasks[prepared.taskId], user);
-        if (row.message_type === 'voice' && content.startsWith('{')) {
+        const rawPlaintext = await decryptContent(row, rawTasks[prepared.taskId], user);
+        const fileMeta = decodeFileAttachment(rawPlaintext);
+        const decoded = decodeReply(row.message_type, rawPlaintext);
+        let content = fileMeta ? fileMeta.fileName : decoded.content;
+        if (!fileMeta && row.message_type === 'voice' && content.startsWith('{')) {
           content = await cacheVoiceReply(prepared.taskId, row.encrypted_content, row.content_iv, content);
           prepared.raw = null;
         }
         const isMe = Number(row.sender_id) === user.id;
         prepared.comment = {
+          replyTo: fileMeta?.replyTo ?? decoded.replyTo,
+          attachment: fileMeta ?? undefined,
           createdAt: row.created_at,
           id: change.id, senderId: isMe ? 'me' : String(row.sender_id || 'system'),
           senderInitials: getInitials(row.sender_name || 'A contact'), isMe,

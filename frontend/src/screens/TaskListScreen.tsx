@@ -177,8 +177,11 @@ export const TaskListScreen: React.FC = () => {
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: isDark ? colors.bgScreen : colors.bgSurface }]}>
+      <View style={styles.fixedHeader}>
+        {listHeader}
+      </View>
       <View style={styles.listArea}>
-        <SectionList refreshing={isSyncing} onRefresh={() => syncData(true)} sections={sections} keyExtractor={(task) => task.id} ListHeaderComponent={listHeader}
+        <SectionList refreshing={isSyncing} onRefresh={() => syncData(true)} sections={sections} keyExtractor={(task) => task.id}
           stickySectionHeadersEnabled={false} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
           contentContainerStyle={styles.listContent}
           renderSectionHeader={({ section }) => view === 'List' && selectedFilter === 'All' ? (
@@ -215,8 +218,8 @@ export const TaskListScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
   container: { flex: 1, paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6, marginBottom: 5, gap: 8 },
-  heading: { fontSize: 27, lineHeight: 36, letterSpacing: -0.9, fontFamily: 'PlusJakartaSans_700Bold', flex: 1 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 52, paddingTop: 10, paddingBottom: 8, gap: 8 },
+  heading: { fontSize: 24, lineHeight: 30, letterSpacing: -0.4, fontFamily: 'PlusJakartaSans_700Bold', flex: 1 },
   titleActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   iconButton: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   filterButton: { width: 44, minHeight: 44, borderWidth: 1, borderRadius: 12, alignItems: 'center', justifyContent: 'center', position: 'relative' },
@@ -238,6 +241,7 @@ const styles = StyleSheet.create({
   compactNoticeText: { fontSize: 13, lineHeight: 19 },
   notice: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 12, minHeight: 46, borderWidth: 1, borderRadius: 12, marginBottom: 10 },
   noticeText: { fontSize: 13, lineHeight: 19, flex: 1 },
+  fixedHeader: { paddingHorizontal: 18 },
   listArea: { flex: 1 },
   listContent: { paddingHorizontal: 18, paddingBottom: 28, flexGrow: 1 },
   agendaHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },

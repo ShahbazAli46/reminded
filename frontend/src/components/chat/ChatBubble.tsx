@@ -1,17 +1,24 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
+  Animated,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../../theme/useTheme';
 import { colors, typography, radius, spacing, fontFamily } from '../../theme/tokens';
 import { AudioPlayer } from '../common/AudioPlayer';
 import { Avatar } from '../common/Avatar';
+import { SwipeReply } from './SwipeReply';
+import { ChatAttachmentView } from './ChatAttachmentView';
+import type { FileAttachmentMeta } from '../../services/chatAttachment';
+import type { ReplyQuote } from '../../utils/chatReply';
 
 export interface ChatMessage {
+  replyTo?: ReplyQuote;
+  attachment?: FileAttachmentMeta;
   createdAt?: string;
   id: string;
   senderId: string;
@@ -30,9 +37,50 @@ export interface ChatMessage {
 interface ChatBubbleProps {
   message: ChatMessage;
   taskId: string;
+  accountId?: number | null;
+  onReply?: (message: ChatMessage) => void;
+  onQuotePress?: (id: string) => void;
+  onOpenImage?: (uri: string) => void;
+  quoteAuthor?: string;
+  highlighted?: boolean;
 }
 
-export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId }) => {
+export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId, accountId = null, onReply, onQuotePress, onOpenImage, quoteAuthor, highlighted }) => {
+  const { colors: themeColors, isDark } = useTheme();
+  const highlightOpacity = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (!highlighted) return;
+    highlightOpacity.setValue(0);
+    const anim = Animated.sequence([
+      Animated.timing(highlightOpacity, { toValue: 1, duration: 180, useNativeDriver: true }),
+      Animated.delay(450),
+      Animated.timing(highlightOpacity, { toValue: 0, duration: 550, useNativeDriver: true }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [highlighted, highlightOpacity]);
+  const highlightLayer = (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        styles.highlightOverlay,
+        {
+          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(13, 148, 136, 0.14)',
+          opacity: highlightOpacity,
+        },
+      ]}
+    />
+  );
+  const quote = message.replyTo && <TouchableOpacity disabled={!onQuotePress} onPress={() => onQuotePress?.(message.replyTo!.id)}
+    accessibilityRole={onQuotePress ? 'button' : undefined} accessibilityLabel={`Quoted message from ${quoteAuthor || 'Contact'}. ${message.replyTo.preview}`}
+    style={[styles.quote, { borderLeftColor: themeColors.primary, backgroundColor: themeColors.bgSubtle }]}>
+    <Text numberOfLines={1} style={[styles.quoteAuthor, { color: themeColors.primary }]}>{quoteAuthor || 'Contact'}</Text>
+    <Text numberOfLines={2} style={[styles.quotePreview, { color: themeColors.textSecondary }]}>{message.replyTo.preview}</Text>
+  </TouchableOpacity>;
+  const replyButton = !!onReply && <TouchableOpacity onPress={() => onReply(message)} accessibilityRole="button"
+    accessibilityLabel="Reply to message" hitSlop={8} style={styles.replyButton}>
+    <Ionicons name="arrow-undo-outline" size={14} color={themeColors.textMuted} />
+  </TouchableOpacity>;
   if (message.type === 'system') {
     return (
       <View style={styles.systemContainer}>
@@ -46,42 +94,52 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId }) => {
     const isSending = message.status === 'sending';
 
     return (
-      <View style={styles.sentWrapper}>
-        <View
-          style={[
-            styles.sentBubble,
-            isFailed ? styles.failedBubble : null,
-            isSending ? styles.sendingBubble : null,
-          ]}
-        >
-          {message.type === 'text' && (
-            <Text style={styles.sentText}>{message.content}</Text>
-          )}
+      <View style={styles.rowContainer}>
+        {highlightLayer}
+        <SwipeReply onReply={onReply ? () => onReply(message) : undefined}><View style={styles.sentWrapper}>
+          <View
+            style={[
+              styles.sentBubble,
+              isFailed ? styles.failedBubble : null,
+              isSending ? styles.sendingBubble : null,
+            ]}
+          >
+          {quote}
+          {message.attachment ? (
+            <ChatAttachmentView account={accountId} taskId={taskId} meta={message.attachment} onOpenImage={onOpenImage} />
+          ) : (
+            <>
+              {message.type === 'text' && (
+                <Text style={styles.sentText}>{message.content}</Text>
+              )}
 
-          {message.type === 'voice' && (
-            <View style={{ marginVertical: spacing.xs, width: 220 }}>
-              <AudioPlayer 
-                audioUrl={message.content || ''} 
-                durationText={message.voiceDuration || 'Voice Note'} 
-                voiceTaskId={taskId}
-              />
-            </View>
-          )}
+              {message.type === 'voice' && (
+                <View style={{ marginVertical: spacing.xs, width: 220 }}>
+                  <AudioPlayer 
+                    audioUrl={message.content || ''} 
+                    durationText={message.voiceDuration || 'Voice Note'} 
+                    voiceTaskId={taskId}
+                  />
+                </View>
+              )}
 
-          {message.type === 'image' && (
-            <TouchableOpacity
-              onPress={message.onImagePress}
-              activeOpacity={0.9}
-              accessibilityRole="button"
-              accessibilityLabel="View image"
-            >
-              <View style={styles.imagePlaceholder}>
-                <Ionicons name="image-outline" size={32} color={colors.textMuted} />
-              </View>
-            </TouchableOpacity>
+              {message.type === 'image' && (
+                <TouchableOpacity
+                  onPress={message.onImagePress}
+                  activeOpacity={0.9}
+                  accessibilityRole="button"
+                  accessibilityLabel="View image"
+                >
+                  <View style={styles.imagePlaceholder}>
+                    <Ionicons name="image-outline" size={32} color={colors.textMuted} />
+                  </View>
+                </TouchableOpacity>
+              )}
+            </>
           )}
 
           <View style={styles.statusFooter}>
+            {replyButton}
             {isFailed ? (
               <TouchableOpacity
                 onPress={message.onRetry}
@@ -125,50 +183,77 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId }) => {
             )}
           </View>
         </View>
+      </View></SwipeReply>
       </View>
     );
   }
 
   // Received message
   return (
-    <View style={styles.receivedWrapper}>
-      <Avatar initials={message.senderInitials} size={32} />
-      <View style={styles.receivedContentWrapper}>
-        <View style={styles.receivedBubble}>
-          {message.type === 'text' && (
-            <Text style={styles.receivedText}>{message.content}</Text>
-          )}
+    <View style={styles.rowContainer}>
+      {highlightLayer}
+      <SwipeReply onReply={onReply ? () => onReply(message) : undefined}><View style={styles.receivedWrapper}>
+        <Avatar initials={message.senderInitials} size={32} />
+        <View style={styles.receivedContentWrapper}>
+          <View style={styles.receivedBubble}>
+          {quote}
+          {message.attachment ? (
+            <ChatAttachmentView account={accountId} taskId={taskId} meta={message.attachment} onOpenImage={onOpenImage} />
+          ) : (
+            <>
+              {message.type === 'text' && (
+                <Text style={styles.receivedText}>{message.content}</Text>
+              )}
 
-          {message.type === 'voice' && (
-            <View style={{ marginVertical: spacing.xs, width: 220 }}>
-              <AudioPlayer 
-                audioUrl={message.content || ''} 
-                durationText={message.voiceDuration || 'Voice Note'} 
-                voiceTaskId={taskId}
-              />
-            </View>
-          )}
+              {message.type === 'voice' && (
+                <View style={{ marginVertical: spacing.xs, width: 220 }}>
+                  <AudioPlayer 
+                    audioUrl={message.content || ''} 
+                    durationText={message.voiceDuration || 'Voice Note'} 
+                    voiceTaskId={taskId}
+                  />
+                </View>
+              )}
 
-          {message.type === 'image' && (
-            <TouchableOpacity
-              onPress={message.onImagePress}
-              activeOpacity={0.9}
-              accessibilityRole="button"
-              accessibilityLabel="View image"
-            >
-              <View style={styles.imagePlaceholder}>
-                <Ionicons name="image-outline" size={32} color={colors.textMuted} />
-              </View>
-            </TouchableOpacity>
+              {message.type === 'image' && (
+                <TouchableOpacity
+                  onPress={message.onImagePress}
+                  activeOpacity={0.9}
+                  accessibilityRole="button"
+                  accessibilityLabel="View image"
+                >
+                  <View style={styles.imagePlaceholder}>
+                    <Ionicons name="image-outline" size={32} color={colors.textMuted} />
+                  </View>
+                </TouchableOpacity>
+              )}
+            </>
           )}
         </View>
-        <Text style={styles.receivedTimestamp}>{message.timestamp}</Text>
+        <View style={styles.receivedFooter}><Text style={styles.receivedTimestamp}>{message.timestamp}</Text>{replyButton}</View>
       </View>
+    </View></SwipeReply>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
+  quote: { borderLeftWidth: 3, borderRadius: 6, paddingHorizontal: 9, paddingVertical: 6, marginBottom: 7, minWidth: 110 },
+  quoteAuthor: { fontFamily: fontFamily.semiBold, fontSize: 12, lineHeight: 17 },
+  quotePreview: { fontSize: 12, lineHeight: 17 },
+  replyButton: { paddingHorizontal: 6, paddingVertical: 4 },
+  rowContainer: {
+    width: '100%',
+    position: 'relative',
+  },
+  highlightOverlay: {
+    position: 'absolute',
+    top: -2,
+    bottom: -2,
+    left: -spacing.lg,
+    right: -spacing.lg,
+  },
+  receivedFooter: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   systemContainer: {
     alignItems: 'center',
     marginVertical: spacing.md,
@@ -190,6 +275,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
     maxWidth: '80%',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(15, 118, 110, 0.12)',
+    elevation: 1,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 2,
   },
   sendingBubble: {
     backgroundColor: colors.bgSubtle,
@@ -216,8 +308,13 @@ const styles = StyleSheet.create({
     borderBottomLeftRadius: 4,
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
-    borderWidth: 1,
-    borderColor: colors.bgSubtle,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(15, 23, 42, 0.06)',
+    elevation: 1,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 2,
   },
   receivedText: {
     ...typography.body,
@@ -229,6 +326,8 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   statusFooter: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
     alignItems: 'flex-end',
     marginTop: 4,
   },

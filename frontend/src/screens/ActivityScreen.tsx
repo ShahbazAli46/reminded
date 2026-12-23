@@ -143,9 +143,9 @@ export const ActivityScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
   container: { flex: 1, paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0 },
-  header: { paddingHorizontal: 20, paddingTop: 18, paddingBottom: 14 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  heading: { fontSize: 22, lineHeight: 29, fontFamily: 'Roboto_700Bold', letterSpacing: -0.3 },
+  header: { paddingHorizontal: 18, paddingTop: 10, paddingBottom: 8 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 8 },
+  heading: { fontSize: 24, lineHeight: 30, fontFamily: 'PlusJakartaSans_700Bold', letterSpacing: -0.4 },
   unreadCount: { borderRadius: 10, minWidth: 23, alignItems: 'center', paddingHorizontal: 6, paddingVertical: 2 },
   count: { fontSize: 11, lineHeight: 16, fontFamily: 'Roboto_500Medium' },
   spacer: { flex: 1 },

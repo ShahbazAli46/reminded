@@ -19,6 +19,30 @@ mock.module('../src/services/apiClient', () => ({ api: {} }));
 const { CryptoService } = await import('../src/services/cryptoService');
 const { waveform, prepareVoiceReply, openVoiceReply } = await import('../src/services/voiceReply');
 const { toChatMessage } = await import('../src/services/chatSocket');
+const { quoteMessage, encodeReply, decodeReply } = await import('../src/utils/chatReply');
+
+test('encrypted replies keep the original author and excerpt on both devices', async () => {
+  const key = CryptoService.generateTaskKey();
+  const quote = quoteMessage({ id: 'a', senderId: 'me', isMe: true, type: 'text', content: 'First\nmessage' }, 7);
+  expect(quote).toEqual({ id: 'a', senderId: '7', type: 'text', preview: 'First message' });
+  const { ciphertext, iv } = await CryptoService.encryptText(encodeReply('Second', quote), key);
+  const row = { id: 'b', sender_id: 7, message_type: 'text', encrypted_content: ciphertext, content_iv: iv };
+  for (const user of [7, 8]) {
+    expect(await toChatMessage(row, user, key)).toMatchObject({ content: 'Second', replyTo: quote, isMe: user === 7 });
+  }
+});
+
+test('voice quotes omit audio, text is bounded, and unquoted messages stay readable', () => {
+  const voice = quoteMessage({ id: 'v', senderId: '8', type: 'voice', content: 'data:audio/mp4;base64,abc' }, 7);
+  expect(voice.preview).toBe('Voice message');
+  const metadata = JSON.stringify({ storage: 'r2', replyTo: voice });
+  expect(decodeReply('voice', metadata)).toEqual({ content: metadata, replyTo: voice });
+  expect(quoteMessage({ id: 's', type: 'system' }, 7)).toBeUndefined();
+  expect(quoteMessage({ id: 't', type: 'text', content: 'a'.repeat(500) }, 7).preview.length).toBe(120);
+  for (const text of ['Hello', '{"text":"test"}', 'remindd-reply-v1:example']) {
+    expect(decodeReply('text', encodeReply(text)).content).toBe(text);
+  }
+});
 
 test('voice reply survives encrypted chat delivery and cleans up temporary playback', async () => {
   const key = CryptoService.generateTaskKey();

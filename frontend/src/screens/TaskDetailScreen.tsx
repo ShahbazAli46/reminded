@@ -9,6 +9,7 @@ import {
   Text,
   StyleSheet,
   FlatList,
+  Image,
   TouchableOpacity,
   TextInput,
   KeyboardAvoidingView,
@@ -23,6 +24,16 @@ import { useTheme } from '../theme/useTheme';
 import { StatusBadge } from '../components/common/StatusBadge';
 import { PriorityTag } from '../components/common/PriorityTag';
 import { ChatBubble, ChatMessage } from '../components/chat/ChatBubble';
+import { PhotoPickerModal } from '../components/common/PhotoPickerModal';
+import {
+  encodeFileAttachment,
+  pickDocumentAttachment,
+  pickImageAttachment,
+  uploadAndCacheChatAttachment,
+  type PickedAttachment,
+} from '../services/chatAttachment';
+import * as ImagePicker from 'expo-image-picker';
+import { encodeReply, quoteMessage, type ReplyQuote } from '../utils/chatReply';
 import { Avatar } from '../components/common/Avatar';
 import { ModalShell } from '../components/common/ModalShell';
 import { dueTimestamp, reminderCountdown, reminderDirection, reminderDueLabel } from '../utils/reminders';
@@ -38,6 +49,8 @@ import { CryptoService } from '../services/cryptoService';
 import { VoiceComposer, VoiceClip } from '../components/chat/VoiceComposer';
 import { prepareVoiceReply, cacheVoiceReply } from '../services/voiceReply';
 import { encryptAndUploadMedia } from '../services/encryptedMediaService';
+const wavesLight = require('../../assets/chat/waves-light.png');
+const wavesDark = require('../../assets/chat/waves-dark.png');
 import { StorageService } from '../services/storageService';
 
 interface TaskDetailScreenProps {
@@ -65,10 +78,18 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
   const [navHeight, setNavHeight] = useState(56);
   const [now, setNow] = useState(() => new Date());
   const [inputMessage, setInputMessage] = useState('');
+  const inputRef = useRef<TextInput>(null);
+  const [draftQuote, setDraftQuote] = useState<{ task: string; user: number; quote: ReplyQuote }>();
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpRetries = useRef(0);
   const showAlert = useAppAlert();
   const sending = useRef(false);
   const [isOtherTyping, setIsOtherTyping] = useState(false);
   const [chatKeyReady, setChatKeyReady] = useState(false);
+  const [showAttachSheet, setShowAttachSheet] = useState(false);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const flatListRef = useRef<FlatList>(null);
   const chatSocketRef = useRef<ChatSocket | null>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -78,6 +99,17 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
   const direction = currentTask && reminderDirection(currentTask, currentUser?.phoneNumber);
   const personal = direction === 'personal';
   const messages = currentTask ? (chatMessages[currentTask.id] || []) : [];
+  const replyTo = draftQuote && draftQuote.task === activeTaskId && draftQuote.user === currentUser?.id
+    ? draftQuote.quote : undefined;
+
+  useEffect(() => {
+    setDraftQuote(undefined);
+    setHighlightedId(null);
+    return () => {
+      if (jumpTimer.current) clearTimeout(jumpTimer.current);
+      if (highlightTimer.current) clearTimeout(highlightTimer.current);
+    };
+  }, [activeTaskId, currentUser?.id]);
 
 
   useEffect(() => {
@@ -178,6 +210,129 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
     );
   }
 
+  const quoteAuthor = (quote: ReplyQuote) => quote.senderId === String(currentUser?.id)
+    ? 'You' : currentTask.isCreatedByMe ? currentTask.assigneeName : currentTask.assignerName;
+  const startReply = (message: ChatMessage) => {
+    if (!currentUser || sending.current) return;
+    const quote = quoteMessage(message, currentUser.id);
+    if (!quote) return;
+    setDraftQuote({ task: currentTask.id, user: currentUser.id, quote });
+    inputRef.current?.focus();
+  };
+  const triggerHighlight = (id: string) => {
+    if (highlightTimer.current) clearTimeout(highlightTimer.current);
+    setHighlightedId(null);
+    requestAnimationFrame(() => {
+      setHighlightedId(id);
+      highlightTimer.current = setTimeout(() => setHighlightedId(null), 1400);
+    });
+  };
+  const jumpToMessage = (id: string) => {
+    if (jumpTimer.current) clearTimeout(jumpTimer.current);
+    const index = messages.findIndex(message => message.id === id);
+    if (index < 0) {
+      showAlert({ icon: 'chatbubble-outline', title: 'Original message unavailable',
+        message: 'This message isn’t in the chat history on this device.' });
+      return;
+    }
+    jumpRetries.current = 0;
+    flatListRef.current?.scrollToIndex({ index, viewPosition: 0.5 });
+    triggerHighlight(id);
+  };
+  const sendFileReply = async (picked: PickedAttachment) => {
+    if (uploadingAttachment || !currentUser || !currentTask) return;
+    const taskKey = taskKeyRef.current;
+    if (!taskKey) {
+      showAlert({ icon: 'lock-closed-outline', title: 'File not sent', message: 'The encryption key for this reminder is unavailable.' });
+      return;
+    }
+    const taskId = currentTask.id;
+    const accountId = currentUser.id;
+    setUploadingAttachment(true);
+    try {
+      const uploaded = await uploadAndCacheChatAttachment(accountId, taskId, picked, taskKey);
+      const meta = {
+        storage: 'r2' as const,
+        objectId: uploaded.objectId,
+        mediaIv: uploaded.mediaIv,
+        fileName: picked.fileName,
+        mimeType: picked.mimeType,
+        size: uploaded.size,
+        kind: picked.kind,
+        replyTo,
+      };
+      const encryptedMeta = await CryptoService.encryptText(encodeFileAttachment(meta), taskKey);
+      const msgType = picked.kind === 'image' ? 'image' : 'text';
+      const result = await api.postComment(taskId, {
+        messageType: msgType,
+        encryptedContent: encryptedMeta.ciphertext,
+        contentIv: encryptedMeta.iv,
+        mediaObjectId: uploaded.objectId,
+        mediaUploadProof: uploaded.uploadProof,
+      });
+      if (!result?.success || !result.data?.id) throw new Error('Attachment not saved');
+      await receiveChatMessage(taskId, {
+        id: result.data.id,
+        senderId: String(accountId),
+        senderInitials: '',
+        isMe: true,
+        type: msgType,
+        content: meta.fileName,
+        attachment: meta,
+        replyTo,
+        status: 'sent',
+        createdAt: new Date().toISOString(),
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      });
+      setDraftQuote(previous => previous === draftQuote ? undefined : previous);
+      setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+    } catch (error) {
+      showAlert({ icon: 'alert-circle-outline', title: 'Couldn’t send file', message: (error as Error).message || 'Check your connection and try again.' });
+    } finally {
+      setUploadingAttachment(false);
+    }
+  };
+
+  const handleChatTakePhoto = async () => {
+    try {
+      const { status } = await ImagePicker.requestCameraPermissionsAsync();
+      if (status !== 'granted') {
+        showAlert({ icon: 'camera-outline', title: 'Camera access needed', message: 'Allow camera access to send a photo.' });
+        return;
+      }
+      const res = await ImagePicker.launchCameraAsync({ quality: 0.85 });
+      if (res.canceled || !res.assets?.[0]) return;
+      const asset = res.assets[0];
+      await sendFileReply({
+        uri: asset.uri,
+        fileName: asset.fileName || `photo_${Date.now()}.jpg`,
+        mimeType: asset.mimeType || 'image/jpeg',
+        size: asset.fileSize || 0,
+        kind: 'image',
+      });
+    } catch (error) {
+      showAlert({ icon: 'camera-outline', title: 'Could not attach photo', message: (error as Error).message });
+    }
+  };
+
+  const handleChatPickImage = async () => {
+    try {
+      const picked = await pickImageAttachment();
+      if (picked) await sendFileReply(picked);
+    } catch (error) {
+      showAlert({ icon: 'images-outline', title: 'Could not attach photo', message: (error as Error).message });
+    }
+  };
+
+  const handleChatPickDocument = async () => {
+    try {
+      const picked = await pickDocumentAttachment();
+      if (picked) await sendFileReply(picked);
+    } catch (error) {
+      showAlert({ icon: 'document-outline', title: 'Could not attach document', message: (error as Error).message });
+    }
+  };
+
   const handleSend = async () => {
     const text = inputMessage.trim();
     if (!text || sending.current || !currentUser) return;
@@ -188,7 +343,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
     }
     sending.current = true;
     try {
-      const encrypted = await CryptoService.encryptText(text, taskKey);
+      const encrypted = await CryptoService.encryptText(encodeReply(text, replyTo), taskKey);
       if (useAppStore.getState().authToken !== authToken || taskKeyRef.current !== taskKey) return;
       const payload = { messageType: 'text' as const, encryptedContent: encrypted.ciphertext, contentIv: encrypted.iv };
       if (!chatSocketRef.current?.sendMessage(payload)) {
@@ -197,7 +352,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
         if (!result?.success || !result.data?.id) throw new Error('Comment not saved');
         await receiveChatMessage(currentTask.id, {
           id: result.data.id, senderId: String(currentUser.id), senderInitials: '', isMe: true,
-          type: 'text', content: text, status: 'sent',
+          type: 'text', content: text, status: 'sent', replyTo,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         });
       }
@@ -205,6 +360,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
       chatSocketRef.current?.setTyping(false);
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
       setInputMessage(value => value === inputMessage ? '' : value);
+      setDraftQuote(previous => previous === draftQuote ? undefined : previous);
       setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
     } catch {
       showAlert({ icon: 'alert-circle-outline', title: 'Couldn’t confirm sending', message: 'Check your connection and try again.' });
@@ -242,7 +398,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
       if (!isCurrent()) return;
       const media = await encryptAndUploadMedia(taskId, voiceReply.uri, taskKey);
       const metadata = await CryptoService.encryptText(JSON.stringify({
-        storage: 'r2', objectId: media.objectId, mediaIv: media.iv,
+        storage: 'r2', objectId: media.objectId, mediaIv: media.iv, replyTo,
         format: Platform.OS === 'web' ? 'webm' : 'm4a', peaks: voiceReply.peaks,
       }), taskKey);
       const result = await api.postComment(taskId, {
@@ -254,11 +410,11 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
       if (!result?.success || !result.data?.id) throw new Error('Voice reply not saved');
       await receiveChatMessage(taskId, {
         id: result.data.id, senderId: String(currentUser.id), senderInitials: '', isMe: true,
-        type: 'voice', content: localContent, voiceDuration: voiceReply.durationText, status: 'sent',
+        type: 'voice', content: localContent, voiceDuration: voiceReply.durationText, status: 'sent', replyTo,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       });
       if (!isCurrent()) return;
-
+      setDraftQuote(previous => previous === draftQuote ? undefined : previous);
       setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
       return true;
     } catch {
@@ -355,7 +511,6 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.bgCard }]}>
-      <StatusBar translucent={false} backgroundColor={colors.bgCard} barStyle={isDark ? 'light-content' : 'dark-content'} />
       <KeyboardAvoidingView
         style={[styles.innerContainer, { backgroundColor: colors.bgScreen }]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -418,15 +573,37 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
         </Modal>
 
         {/* Chat / Detail List */}
-        <FlatList
+        <View style={styles.chatArea}>
+          <View pointerEvents="none" style={StyleSheet.absoluteFill} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            <Image
+              source={isDark ? wavesDark : wavesLight}
+              resizeMode="repeat"
+              style={styles.waveBg}
+            />
+          </View>
+          <FlatList
           ref={flatListRef}
           style={styles.flatList}
           data={messages}
+          onScrollToIndexFailed={({ index, averageItemLength }) => {
+            if (jumpRetries.current++ >= 3) return;
+            flatListRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
+            jumpTimer.current = setTimeout(() => {
+              if (index < (flatListRef.current?.props.data?.length ?? 0))
+                flatListRef.current?.scrollToIndex({ index, viewPosition: 0.5 });
+            }, 120);
+          }}
           keyExtractor={(item) => item.id}
           ListHeaderComponent={renderHeader()}
           renderItem={({ item }: { item: ChatMessage }) => (
             <ChatBubble
               taskId={currentTask.id}
+              accountId={currentUser?.id ?? null}
+              onReply={startReply}
+              onQuotePress={jumpToMessage}
+              onOpenImage={(uri) => openImageViewer(uri)}
+              quoteAuthor={item.replyTo && quoteAuthor(item.replyTo)}
+              highlighted={highlightedId === item.id}
               message={{
                 ...item,
                 onRetry: () => retryChatMessage(currentTask.id, item.id),
@@ -442,8 +619,19 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
           alwaysBounceVertical={true}
           overScrollMode="always"
         />
+        </View>
 
         <View style={[styles.footerContainer, { backgroundColor: colors.bgCard, borderTopColor: colors.borderDefault }]}>
+          {replyTo && <View style={[styles.replyPreview, { backgroundColor: colors.bgSubtle, borderLeftColor: colors.primary }]}>
+            <TouchableOpacity style={{ flex: 1 }} onPress={() => jumpToMessage(replyTo.id)} accessibilityRole="button">
+              <Text numberOfLines={1} style={{ color: colors.primary, fontSize: 13, fontWeight: '600' }}>{quoteAuthor(replyTo)}</Text>
+              <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 13 }}>{replyTo.preview}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Cancel reply" style={{ padding: 10 }}
+              onPress={() => setDraftQuote(undefined)}>
+              <Ionicons name="close" size={19} color={colors.textSecondary} />
+            </TouchableOpacity>
+          </View>}
           {isOtherTyping && (
             <Text style={[styles.typingIndicator, { color: colors.textSecondary }]}>Typing…</Text>
           )}
@@ -453,8 +641,22 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
               { backgroundColor: colors.bgSearch, borderColor: colors.borderDefault },
             ]}
           >
+            <TouchableOpacity
+              onPress={() => { Keyboard.dismiss(); setShowAttachSheet(true); }}
+              disabled={uploadingAttachment}
+              style={styles.attachButton}
+              accessibilityRole="button"
+              accessibilityLabel="Attach photo or document"
+            >
+              <Ionicons
+                name={uploadingAttachment ? 'hourglass-outline' : 'attach-outline'}
+                size={22}
+                color={uploadingAttachment ? colors.textMuted : colors.textSecondary}
+              />
+            </TouchableOpacity>
             <VoiceComposer key={currentTask.id} onSend={sendVoiceReply} hasText={!!inputMessage.trim()}>
             <TextInput
+              ref={inputRef}
               style={[styles.chatInput, { color: colors.textPrimary, marginLeft: spacing.sm }]}
               placeholder="Reply to this reminder..."
               accessibilityLabel="Reply to this reminder"
@@ -507,6 +709,16 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
         </ScrollView>
         <Button title="Close" onPress={() => setShowSchedule(false)} />
       </ModalShell>
+      <PhotoPickerModal
+        visible={showAttachSheet}
+        hasCustomPhoto={false}
+        title="Send Attachment"
+        subtitle="Files are end-to-end encrypted (up to 20 MB)"
+        onClose={() => setShowAttachSheet(false)}
+        onTakePhoto={handleChatTakePhoto}
+        onChooseLibrary={handleChatPickImage}
+        onChooseDocument={handleChatPickDocument}
+      />
     </SafeAreaView>
   );
 };
@@ -514,6 +726,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0,
   },
   innerContainer: {
     flex: 1,
@@ -563,6 +776,8 @@ const styles = StyleSheet.create({
   menuItem: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.md, minHeight: 48 },
   menuText: { flex: 1, ...typography.bodyBold },
   menuDivider: { height: StyleSheet.hairlineWidth, marginHorizontal: spacing.lg },
+  chatArea: { flex: 1, position: 'relative' },
+  waveBg: { width: '100%', height: '100%' },
   flatList: { flex: 1 },
   listContent: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxl },
   headerBlock: { marginBottom: spacing.md, marginTop: spacing.lg, gap: spacing.md },
@@ -582,6 +797,8 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.lg,
     borderTopWidth: 1,
   },
+  replyPreview: { flexDirection: 'row', alignItems: 'center', borderLeftWidth: 3, borderRadius: 8,
+    paddingLeft: 10, paddingVertical: 4, marginBottom: 6 },
   typingIndicator: {
     fontSize: 12,
     marginBottom: spacing.xs,
@@ -595,6 +812,13 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderWidth: 1,
     marginBottom: spacing.sm,
+  },
+  attachButton: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 2,
   },
   chatInput: {
     flex: 1,

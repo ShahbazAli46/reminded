@@ -9,6 +9,8 @@ import { StorageService } from '../services/storageService';
 import { NotificationService } from '../services/notificationService';
 import { Platform } from 'react-native';
 import { syncUserData, flushPendingMutations } from '../services/syncService';
+import { clearTaskPhotoMemoryCache } from '../services/encryptedMediaService';
+import { clearChatAttachmentMemoryCache } from '../services/chatAttachment';
 import type { ReminderFilter, ReminderSegment } from '../utils/reminders';
 
 export type AppScreen =
@@ -495,6 +497,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   logout: () => {
     api.setToken(null);
+    clearTaskPhotoMemoryCache();
+    clearChatAttachmentMemoryCache();
     pendingDownload = false;
     pendingUpload = false;
     retryPendingRejected = false;

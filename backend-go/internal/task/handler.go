@@ -468,8 +468,9 @@ func (h *Handler) postComment(w http.ResponseWriter, r *http.Request) {
 		commentID = newUUID()
 	}
 	if body.MediaObjectID != "" {
-		if msgType != "voice" || !media.ValidUploads(h.cfg.JWTSecret, user.UserID, []string{body.MediaObjectID}, map[string]string{body.MediaObjectID: body.MediaUploadProof}) {
-			utils.WriteError(w, http.StatusBadRequest, "Invalid voice media reference", nil)
+		allowedType := msgType == "voice" || msgType == "image" || msgType == "text"
+		if !allowedType || !media.ValidUploads(h.cfg.JWTSecret, user.UserID, []string{body.MediaObjectID}, map[string]string{body.MediaObjectID: body.MediaUploadProof}) {
+			utils.WriteError(w, http.StatusBadRequest, "Invalid media reference", nil)
 			return
 		}
 	}

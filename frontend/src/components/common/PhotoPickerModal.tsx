@@ -18,6 +18,7 @@ interface PhotoPickerModalProps {
   onClose: () => void;
   onTakePhoto: () => void;
   onChooseLibrary: () => void;
+  onChooseDocument?: () => void;
   onRemovePhoto?: () => void;
   title?: string;
   subtitle?: string;
@@ -31,6 +32,7 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
   onClose,
   onTakePhoto,
   onChooseLibrary,
+  onChooseDocument,
   onRemovePhoto,
   title = 'Profile Photo',
   subtitle = 'Choose how you want to update your profile photo',
@@ -115,6 +117,32 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
                   </View>
                   <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
                 </TouchableOpacity>
+
+                {/* Choose Document (optional) */}
+                {onChooseDocument && (
+                  <TouchableOpacity
+                    style={[
+                      styles.optionRow,
+                      { backgroundColor: colors.bgScreen, borderColor: colors.borderLight },
+                    ]}
+                    activeOpacity={0.7}
+                    onPress={() => {
+                      onClose();
+                      setTimeout(onChooseDocument, 150);
+                    }}
+                  >
+                    <View style={[styles.iconCircle, { backgroundColor: colors.primaryLight }]}>
+                      <Ionicons name="document-text" size={22} color={colors.primary} />
+                    </View>
+                    <View style={styles.optionTextContainer}>
+                      <Text style={[styles.optionTitle, { color: colors.textPrimary }]}>Choose Document</Text>
+                      <Text style={[styles.optionSubtitle, { color: colors.textMuted }]}>
+                        Attach a PDF, Word, Excel, or other file (up to 20 MB)
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+                  </TouchableOpacity>
+                )}
 
                 {/* Remove Photo (if active) */}
                 {hasCustomPhoto && onRemovePhoto && (

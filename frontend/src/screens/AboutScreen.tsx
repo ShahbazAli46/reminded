@@ -52,8 +52,8 @@ export const AboutScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
   container: { flex: 1, paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0 },
-  content: { paddingHorizontal: 24, paddingTop: 24, paddingBottom: 32 },
-  heading: { fontSize: 28, lineHeight: 36, fontFamily: 'Roboto_700Bold', letterSpacing: -0.6 },
+  content: { paddingHorizontal: 18, paddingTop: 10, paddingBottom: 32 },
+  heading: { fontSize: 24, lineHeight: 30, fontFamily: 'PlusJakartaSans_700Bold', letterSpacing: -0.4, minHeight: 52, textAlignVertical: 'center', paddingVertical: 8 },
   identity: { alignItems: 'center', paddingTop: 40, paddingBottom: 36 },
   appIcon: { width: 68, height: 68, borderRadius: 20, alignItems: 'center', justifyContent: 'center', marginBottom: 16 },
   appName: { fontSize: 28, lineHeight: 36, fontFamily: 'Roboto_700Bold', letterSpacing: -0.6 },

@@ -38,7 +38,8 @@ import {
 import { getInitials } from '../utils/initials';
 import { CryptoService } from '../services/cryptoService';
 import { api } from '../services/apiClient';
-import { encryptAndUploadMedia, type EncryptedMediaReference } from '../services/encryptedMediaService';
+import { encryptAndUploadMedia, saveTaskPhoto, type EncryptedMediaReference } from '../services/encryptedMediaService';
+import { pickDocumentAttachment } from '../services/chatAttachment';
 import { IntervalReminderEditor, type IntervalReminderDraft } from '../components/common/IntervalReminderEditor';
 import { intervalReminderOffsets } from '../utils/intervalReminders';
 
@@ -96,7 +97,7 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
   const [showPhotoPicker, setShowPhotoPicker] = useState(false);
   const [showScannerModal, setShowScannerModal] = useState(false);
   const [rawImageUri, setRawImageUri] = useState<string | null>(null);
-  const [attachedPhoto, setAttachedPhoto] = useState<ScannedPhotoResult | null>(null);
+  const [attachedPhoto, setAttachedPhoto] = useState<(Omit<ScannedPhotoResult, 'mode'> & { mode: ScannedPhotoResult['mode'] | 'document' }) | null>(null);
 
   // Audio Note state
   const [audioNote, setAudioNote] = useState<AudioNoteData | null>(null);
@@ -202,6 +203,22 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
     }
   };
 
+  const handleChooseDocument = async () => {
+    setShowPhotoPicker(false);
+    try {
+      const picked = await pickDocumentAttachment();
+      if (!picked) return;
+      if (picked.kind === 'image') {
+        setRawImageUri(picked.uri);
+        setShowScannerModal(true);
+      } else {
+        setAttachedPhoto({ uri: picked.uri, fileName: picked.fileName, mode: 'document' });
+      }
+    } catch (error) {
+      showAlert({ icon: 'document-outline', title: 'Could not attach document', message: (error as Error).message });
+    }
+  };
+
   const handleRemovePhoto = () => {
     setShowPhotoPicker(false);
     setAttachedPhoto(null);
@@ -251,8 +268,8 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
       let attachment: (EncryptedMediaReference & { fileName: string; mode: string }) | null = null;
       let audioAttachment: (EncryptedMediaReference & { durationText: string }) | null = null;
       if (attachedPhoto) {
-        const uploaded = await encryptAndUploadMedia(undefined, attachedPhoto.uri, taskKey);
-        attachment = { ...uploaded, fileName: attachedPhoto.fileName, mode: attachedPhoto.mode };
+        const saved = await saveTaskPhoto(currentUser?.id ?? null, taskId, attachedPhoto.uri, taskKey, true);
+        attachment = { ...(saved as EncryptedMediaReference), fileName: attachedPhoto.fileName, mode: attachedPhoto.mode };
       }
       if (audioNote) {
         const uploaded = await encryptAndUploadMedia(undefined, audioNote.uri, taskKey);
@@ -290,6 +307,13 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
         repeatPattern,
         mediaObjectIds: [attachment?.objectId, audioAttachment?.objectId].filter(
           (value): value is string => Boolean(value),
+        ),
+        mediaUploadProofs: Object.fromEntries(
+          [attachment, audioAttachment]
+            .filter((item): item is { objectId: string; uploadProof: string } & typeof item =>
+              Boolean(item?.objectId && item?.uploadProof),
+            )
+            .map((item) => [item.objectId, item.uploadProof]),
         ),
       };
 
@@ -620,8 +644,8 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
             })}
           </View>
 
-          {/* Photo Attachment Section */}
-          <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Photo (optional)</Text>
+          {/* Photo or Document Attachment Section */}
+          <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Photo or document (optional)</Text>
           {attachedPhoto ? (
             <TouchableOpacity
               style={[
@@ -632,24 +656,30 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
               activeOpacity={0.8}
             >
               <View style={styles.photoAttachedRow}>
-                <Image
-                  source={{ uri: attachedPhoto.uri }}
-                  style={styles.attachedThumbnail}
-                  resizeMode="cover"
-                />
+                {attachedPhoto.mode === 'document' ? (
+                  <View style={[styles.attachedThumbnail, { backgroundColor: colors.primaryLight, alignItems: 'center', justifyContent: 'center' }]}>
+                    <Ionicons name="document-text" size={24} color={colors.primary} />
+                  </View>
+                ) : (
+                  <Image
+                    source={{ uri: attachedPhoto.uri }}
+                    style={styles.attachedThumbnail}
+                    resizeMode="cover"
+                  />
+                )}
                 <View style={styles.photoAttachedInfo}>
                   <Text style={[styles.photoTitleText, { color: colors.textPrimary }]} numberOfLines={1}>
                     {attachedPhoto.fileName}
                   </Text>
                   <View style={styles.badgeRow}>
                     <Ionicons
-                      name={attachedPhoto.mode === 'scanned' ? 'sparkles' : 'image'}
+                      name={attachedPhoto.mode === 'scanned' ? 'sparkles' : attachedPhoto.mode === 'document' ? 'document-text' : 'image'}
                       size={12}
                       color={colors.primary}
                       style={{ marginRight: 4 }}
                     />
                     <Text style={[styles.photoSubtext, { color: colors.primary }]}>
-                      {attachedPhoto.mode === 'scanned' ? 'Enhanced Scan' : 'Original Photo'}
+                      {attachedPhoto.mode === 'scanned' ? 'Enhanced Scan' : attachedPhoto.mode === 'document' ? 'Document' : 'Original Photo'}
                     </Text>
                   </View>
                 </View>
@@ -742,6 +772,7 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
           onClose={() => setShowPhotoPicker(false)}
           onTakePhoto={handleTakePhoto}
           onChooseLibrary={handleChooseLibrary}
+          onChooseDocument={handleChooseDocument}
           onRemovePhoto={handleRemovePhoto}
           title="Attach Photo or Document"
           subtitle="Capture a new paper document or select from gallery"

@@ -3,6 +3,8 @@ import { cacheVoiceReply } from './voiceReply';
 import { CryptoService } from './cryptoService';
 import type { ChatMessage } from '../components/chat/ChatBubble';
 import { fromByteArray } from 'base64-js';
+import { decodeReply } from '../utils/chatReply';
+import { decodeFileAttachment } from '../utils/chatFile';
 
 type ChatSocketEvent =
   | { type: 'chat:ready'; taskId: string }
@@ -26,7 +28,10 @@ export async function toChatMessage(row: Record<string, any>, currentUserId?: nu
   const ciphertext = row.encrypted_content || row.encryptedContent;
   if (!taskKey || !row.content_iv || !ciphertext) throw new Error('Missing encrypted chat content');
   const plaintext = await CryptoService.decryptText(ciphertext, row.content_iv, taskKey);
-  let content = plaintext;
+  const decoded = decodeReply(row.message_type || row.messageType || 'text', plaintext);
+  let content = decoded.content;
+  const fileMeta = decodeFileAttachment(plaintext);
+  const replyTo = fileMeta?.replyTo ?? decoded.replyTo;
   if ((row.message_type || row.messageType) === 'voice' && plaintext.startsWith('{')) {
     const metadata = JSON.parse(plaintext);
     if (metadata.storage === 'r2' && metadata.objectId && metadata.mediaIv) {
@@ -42,12 +47,14 @@ export async function toChatMessage(row: Record<string, any>, currentUserId?: nu
 
   return {
     id: String(row.id),
+    replyTo,
+    attachment: fileMeta ?? undefined,
     createdAt: Number.isFinite(createdAt.getTime()) ? createdAt.toISOString() : undefined,
     senderId,
     senderInitials: senderName.split(/\s+/).map((part: string) => part[0]).join('').slice(0, 2).toUpperCase(),
     isMe: Number(senderId) === Number(currentUserId),
     type: row.is_system ? 'system' : row.message_type || row.messageType || 'text',
-    content,
+    content: fileMeta ? fileMeta.fileName : content,
     voiceDuration: row.voice_duration_seconds ? `${row.voice_duration_seconds}s` : undefined,
     timestamp: createdAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     status: row.read_state === 'opened' ? 'read' : row.read_state === 'delivered' ? 'delivered' : 'sent',

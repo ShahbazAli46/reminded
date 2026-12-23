@@ -17,11 +17,13 @@
         "expo": "~50.0.14",
         "expo-av": "~13.10.6",
         "expo-crypto": "~12.8.1",
+        "expo-document-picker": "~11.10.1",
         "expo-file-system": "~16.0.9",
         "expo-image-manipulator": "~11.8.0",
         "expo-image-picker": "~14.7.1",
         "expo-notifications": "~0.27.6",
         "expo-secure-store": "~12.8.1",
+        "expo-sharing": "~11.10.0",
         "expo-sqlite": "~13.4.0",
         "expo-status-bar": "~1.11.1",
         "expo-task-manager": "~11.7.3",
@@ -807,6 +809,8 @@
 
     "expo-crypto": ["expo-crypto@12.8.1", "", { "dependencies": { "base64-js": "^1.3.0" }, "peerDependencies": { "expo": "*" } }, "sha512-EJEzmfBUSkGfALTlZRKUbh1RMKF7mWI12vkhO2w6bhGO4bjgGB8XzUHgLfrvSjphDFMx/lwaR6bAQDmXKO9UkQ=="],
 
+    "expo-document-picker": ["expo-document-picker@11.10.1", "", { "peerDependencies": { "expo": "*" } }, "sha512-A1MiLfyXQ+KxanRO5lYxYQy3ryV+25JHe5Ai/BLV+FJU0QXByUF+Y/dn35WVPx5gpdZXC8UJ4ejg5SKSoeconw=="],
+
     "expo-file-system": ["expo-file-system@16.0.9", "", { "peerDependencies": { "expo": "*" } }, "sha512-3gRPvKVv7/Y7AdD9eHMIdfg5YbUn2zbwKofjsloTI5sEC57SLUFJtbLvUCz9Pk63DaSQ7WIE1JM0EASyvuPbuw=="],
 
     "expo-font": ["expo-font@11.10.3", "", { "dependencies": { "fontfaceobserver": "^2.1.0" }, "peerDependencies": { "expo": "*" } }, "sha512-q1Td2zUvmLbCA9GV4OG4nLPw5gJuNY1VrPycsnemN1m8XWTzzs8nyECQQqrcBhgulCgcKZZJJ6U0kC2iuSoQHQ=="],
@@ -826,6 +830,8 @@
     "expo-notifications": ["expo-notifications@0.27.8", "", { "dependencies": { "@expo/image-utils": "^0.4.0", "@ide/backoff": "^1.0.0", "abort-controller": "^3.0.0", "assert": "^2.0.0", "badgin": "^1.1.5", "expo-application": "~5.8.0", "expo-constants": "~15.4.0", "fs-extra": "^9.1.0" }, "peerDependencies": { "expo": "*" } }, "sha512-osGkKr+K3Qan4yPtGd5OrHi8nyYwoumfW//xozfYUnZrYcNt/nzLJj3BzvE0upU62zKf2MEmXg3bYjDP5l3cFA=="],
 
     "expo-secure-store": ["expo-secure-store@12.8.1", "", { "peerDependencies": { "expo": "*" } }, "sha512-Ju3jmkHby4w7rIzdYAt9kQyQ7HhHJ0qRaiQOInknhOLIltftHjEgF4I1UmzKc7P5RCfGNmVbEH729Pncp/sHXQ=="],
+
+    "expo-sharing": ["expo-sharing@11.10.0", "", { "peerDependencies": { "expo": "*" } }, "sha512-/64RyyKlZ25WfnMXa87HbPXhIIqWwNbIku/RaIYAq4SE0XTRC+KTH3v0XFkfDa+SCG/jKsAr1pJ3vQvsNo1sCQ=="],
 
     "expo-sqlite": ["expo-sqlite@13.4.0", "", { "dependencies": { "@expo/websql": "^1.0.1" }, "peerDependencies": { "expo": "*" } }, "sha512-5f7d2EDM+pgerM33KndtX4gWw2nuVaXY68nnqx7PhkiYeyEmeNfZ29bIFtpBzNb/L5l0/DTtRxuSqftxbknFtw=="],
 

@@ -91,6 +91,18 @@ const CHAT_CURSORS_KEY = 'chat_cursors_v1';
 const COMMENT_ACKS_KEY = 'pending_comment_acks_v1';
 type CommentAck = { taskId: string; commentId: string };
 
+function sortThread(thread: ChatMessage[]) {
+  thread.sort((a, b) => {
+    const ta = a.createdAt ? Date.parse(a.createdAt) : NaN;
+    const tb = b.createdAt ? Date.parse(b.createdAt) : NaN;
+    const hasA = Number.isFinite(ta);
+    const hasB = Number.isFinite(tb);
+    if (hasA && hasB && ta !== tb) return ta - tb;
+    if (hasA !== hasB) return hasA ? -1 : 1;
+    return a.id.localeCompare(b.id);
+  });
+}
+
 function mergeComment(thread: ChatMessage[], message: ChatMessage, taskId: string, pending: CommentAck[]) {
   const index = thread.findIndex(item => item.id === message.id);
   const previous = thread[index];
@@ -100,6 +112,7 @@ function mergeComment(thread: ChatMessage[], message: ChatMessage, taskId: strin
   }
   if (index < 0) thread.push(message);
   else thread[index] = message;
+  sortThread(thread);
   if (!message.isMe && message.type !== 'system' && Number(message.senderId) > 0 &&
       message.status === 'sent' && !pending.some(item => item.commentId === message.id)) {
     pending.push({ taskId, commentId: message.id });
@@ -201,7 +214,9 @@ export const StorageService = {
     });
   },
   async loadLocalChats(): Promise<Record<string, ChatMessage[]>> {
-    return parse(await LocalDatabase.getItem(scoped(CHAT_KEY)), {});
+    const chats = parse<Record<string, ChatMessage[]>>(await LocalDatabase.getItem(scoped(CHAT_KEY)), {});
+    for (const thread of Object.values(chats)) sortThread(thread);
+    return chats;
   },
   async loadLocalRequests(): Promise<ReminderRequest[]> {
     return parse(await LocalDatabase.getItem(scoped(REQUESTS_KEY)), []);
