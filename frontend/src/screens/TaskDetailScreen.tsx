@@ -32,6 +32,7 @@ import {
   uploadAndCacheChatAttachment,
   type PickedAttachment,
 } from '../services/chatAttachment';
+import * as Crypto from 'expo-crypto';
 import * as ImagePicker from 'expo-image-picker';
 import { encodeReply, quoteMessage, type ReplyQuote } from '../utils/chatReply';
 import { Avatar } from '../components/common/Avatar';
@@ -47,11 +48,11 @@ import { ChatSocket, toChatMessage } from '../services/chatSocket';
 import { processChatNotification } from '../services/backgroundNotifications';
 import { CryptoService } from '../services/cryptoService';
 import { VoiceComposer, VoiceClip } from '../components/chat/VoiceComposer';
-import { prepareVoiceReply, cacheVoiceReply } from '../services/voiceReply';
-import { encryptAndUploadMedia } from '../services/encryptedMediaService';
+import { uploadAndCacheVoiceReply } from '../services/voiceReply';
 const wavesLight = require('../../assets/chat/waves-light.png');
 const wavesDark = require('../../assets/chat/waves-dark.png');
 import { StorageService } from '../services/storageService';
+import { NotificationService } from '../services/notificationService';
 
 interface TaskDetailScreenProps {
   onBack?: () => void;
@@ -63,6 +64,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
     activeTaskId,
     chatMessages,
     receiveChatMessage,
+    deleteTask,
     authToken,
     currentUser,
     retryChatMessage,
@@ -134,6 +136,22 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
         onDelivered: (id) => receiveChatMessage(currentTask.id, id),
         onNotify: processChatNotification,
         onTyping: setIsOtherTyping,
+        onTaskDeleted: (deletedId) => {
+          void (async () => {
+            await StorageService.removeLocalTask(deletedId);
+            await NotificationService.cancelTaskReminders(deletedId);
+            useAppStore.setState((state) => {
+              const nextChats = { ...state.chatMessages };
+              delete nextChats[deletedId];
+              return {
+                tasks: state.tasks.filter((item) => item.id !== deletedId),
+                chatMessages: nextChats,
+                activeTaskId: state.activeTaskId === deletedId ? null : state.activeTaskId,
+                currentScreen: state.activeTaskId === deletedId ? 'TaskList' : state.currentScreen,
+              };
+            });
+          })().catch(() => {});
+        },
       });
       chatSocketRef.current = chatSocket;
       chatSocket.connect();
@@ -156,15 +174,36 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
     const taskId = currentTask.id;
     const loadMissingMessages = async () => {
       try {
-        const after = await StorageService.loadChatCursor(taskId);
-        const result = await api.getTaskComments(taskId, after, 50);
-        if (cancelled || !result?.success) return;
-        const rows = Array.isArray(result.data?.comments) ? result.data.comments : [];
-        const messages = await Promise.all(rows.map((row: Record<string, any>) =>
-          toChatMessage(row, currentUser.id, taskKeyRef.current!)));
-        if (cancelled) return;
-        await StorageService.mergeChatPage(taskId, messages, result.data?.cursor || after || '');
-        useAppStore.setState({ chatMessages: await StorageService.loadLocalChats() });
+        let after = await StorageService.loadChatCursor(taskId);
+        let hasMore = true;
+        let pages = 0;
+        while (hasMore && !cancelled && pages < 10) {
+          pages++;
+          const result = await api.getTaskComments(taskId, after, 50);
+          if (cancelled || !result?.success) return;
+          const rows = Array.isArray(result.data?.comments) ? result.data.comments : [];
+          if (!rows.length) return;
+          const settled = await Promise.allSettled(
+            rows.map((row: Record<string, any>) => toChatMessage(row, currentUser.id, taskKeyRef.current!)),
+          );
+          if (cancelled) return;
+          const messages = settled
+            .filter((item): item is PromiseFulfilledResult<ChatMessage> => item.status === 'fulfilled')
+            .map((item) => item.value);
+          const failedCount = settled.length - messages.length;
+          if (failedCount > 0) {
+            console.warn(`[Chat] Skipped ${failedCount} unreadable message(s) while syncing gap`);
+          }
+          const nextCursor = result.data?.cursor || after || '';
+          const thread = await StorageService.mergeChatPage(taskId, messages, nextCursor);
+          if (cancelled) return;
+          useAppStore.setState((state) => ({
+            chatMessages: { ...state.chatMessages, [taskId]: thread },
+          }));
+          if (!nextCursor || nextCursor === after) break;
+          after = nextCursor;
+          hasMore = Boolean(result.data?.hasMore);
+        }
       } catch (error) {
         console.warn('[Chat] Could not fill message gap:', error);
       }
@@ -263,7 +302,9 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
       };
       const encryptedMeta = await CryptoService.encryptText(encodeFileAttachment(meta), taskKey);
       const msgType = picked.kind === 'image' ? 'image' : 'text';
+      const messageId = Crypto.randomUUID();
       const result = await api.postComment(taskId, {
+        id: messageId,
         messageType: msgType,
         encryptedContent: encryptedMeta.ciphertext,
         contentIv: encryptedMeta.iv,
@@ -281,8 +322,8 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
         attachment: meta,
         replyTo,
         status: 'sent',
-        createdAt: new Date().toISOString(),
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        createdAt: result.data.createdAt || new Date().toISOString(),
+        timestamp: new Date(result.data.createdAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       });
       setDraftQuote(previous => previous === draftQuote ? undefined : previous);
       setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
@@ -345,7 +386,8 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
     try {
       const encrypted = await CryptoService.encryptText(encodeReply(text, replyTo), taskKey);
       if (useAppStore.getState().authToken !== authToken || taskKeyRef.current !== taskKey) return;
-      const payload = { messageType: 'text' as const, encryptedContent: encrypted.ciphertext, contentIv: encrypted.iv };
+      const messageId = Crypto.randomUUID();
+      const payload = { id: messageId, messageType: 'text' as const, encryptedContent: encrypted.ciphertext, contentIv: encrypted.iv };
       if (!chatSocketRef.current?.sendMessage(payload)) {
         const result = await api.postComment(currentTask.id, payload);
         if (useAppStore.getState().authToken !== authToken) return;
@@ -353,7 +395,8 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
         await receiveChatMessage(currentTask.id, {
           id: result.data.id, senderId: String(currentUser.id), senderInitials: '', isMe: true,
           type: 'text', content: text, status: 'sent', replyTo,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          createdAt: result.data.createdAt || new Date().toISOString(),
+          timestamp: new Date(result.data.createdAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         });
       }
       if (taskKeyRef.current !== taskKey) return;
@@ -390,18 +433,15 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
       && useAppStore.getState().activeTaskId === taskId && taskKeyRef.current === taskKey;
     sending.current = true;
     try {
-      const content = await prepareVoiceReply(voiceReply.uri, voiceReply.peaks);
+      const media = await uploadAndCacheVoiceReply(currentUser.id, taskId, voiceReply.uri, voiceReply.peaks, taskKey);
       if (!isCurrent()) return;
-      const encrypted = await CryptoService.encryptText(content, taskKey);
-      if (!isCurrent()) return;
-      const localContent = await cacheVoiceReply(taskId, encrypted.ciphertext, encrypted.iv, content);
-      if (!isCurrent()) return;
-      const media = await encryptAndUploadMedia(taskId, voiceReply.uri, taskKey);
       const metadata = await CryptoService.encryptText(JSON.stringify({
-        storage: 'r2', objectId: media.objectId, mediaIv: media.iv, replyTo,
-        format: Platform.OS === 'web' ? 'webm' : 'm4a', peaks: voiceReply.peaks,
+        storage: 'r2', objectId: media.objectId, mediaIv: media.mediaIv, replyTo,
+        format: media.format, peaks: voiceReply.peaks,
       }), taskKey);
+      const messageId = Crypto.randomUUID();
       const result = await api.postComment(taskId, {
+        id: messageId,
         messageType: 'voice', encryptedContent: metadata.ciphertext, contentIv: metadata.iv,
         voiceDurationSeconds: Math.max(1, Math.round(voiceReply.durationMs / 1000)),
         mediaObjectId: media.objectId, mediaUploadProof: media.uploadProof,
@@ -410,8 +450,9 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
       if (!result?.success || !result.data?.id) throw new Error('Voice reply not saved');
       await receiveChatMessage(taskId, {
         id: result.data.id, senderId: String(currentUser.id), senderInitials: '', isMe: true,
-        type: 'voice', content: localContent, voiceDuration: voiceReply.durationText, status: 'sent', replyTo,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        type: 'voice', content: media.localRef, voiceDuration: voiceReply.durationText, status: 'sent', replyTo,
+        createdAt: result.data.createdAt || new Date().toISOString(),
+        timestamp: new Date(result.data.createdAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       });
       if (!isCurrent()) return;
       setDraftQuote(previous => previous === draftQuote ? undefined : previous);
@@ -459,11 +500,39 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
     updateTaskStatus(currentTask.id, status);
   };
 
-  const menuItem = (label: string, icon: keyof typeof Ionicons.glyphMap, onPress: () => void, more = false) => (
+  const confirmDelete = () => {
+    setMenu(null);
+    showAlert({
+      icon: 'trash-outline',
+      title: 'Delete reminder?',
+      message: personal
+        ? 'This reminder and its chat will be permanently deleted.'
+        : 'This reminder and its chat will be permanently deleted for both you and the other person.',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Delete',
+      destructive: true,
+      onConfirm: () => {
+        void deleteTask(currentTask.id)
+          .then(() => {
+            if (onBack) onBack();
+            else navigateTo('TaskList');
+          })
+          .catch((err) => {
+            showAlert({
+              icon: 'alert-circle-outline',
+              title: 'Couldn’t delete reminder',
+              message: (err as Error).message || 'Check your connection and try again.',
+            });
+          });
+      },
+    });
+  };
+
+  const menuItem = (label: string, icon: keyof typeof Ionicons.glyphMap, onPress: () => void, more = false, destructive = false) => (
     <TouchableOpacity key={label} onPress={onPress} accessibilityRole="menuitem" accessibilityLabel={label}
       style={styles.menuItem} activeOpacity={0.65}>
-      <Ionicons name={icon} size={20} color={colors.primary} />
-      <Text style={[styles.menuText, { color: colors.textPrimary }]}>{label}</Text>
+      <Ionicons name={icon} size={20} color={destructive ? colors.textError : colors.primary} />
+      <Text style={[styles.menuText, { color: destructive ? colors.textError : colors.textPrimary }]}>{label}</Text>
       {more && <Ionicons name="chevron-forward" size={16} color={colors.textSecondary} />}
     </TouchableOpacity>
   );
@@ -509,6 +578,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
     </View>
   );
 
+  const showMenuButton = canAct || currentTask.isCreatedByMe;
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.bgCard }]}>
       <KeyboardAvoidingView
@@ -534,7 +604,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
             <Text numberOfLines={timeLabel ? 1 : 2} style={[styles.navDate, { color: colors.textSecondary }]}>{dateLabel}</Text>
             {timeLabel && <Text style={[styles.navTime, { color: overdue ? colors.priority.High.text : colors.textPrimary }]}>{timeLabel}</Text>}
           </TouchableOpacity>
-          {canAct && (
+          {showMenuButton && (
             <TouchableOpacity style={styles.iconButton} onPress={() => { Keyboard.dismiss(); setMenu('actions'); }}
               accessibilityRole="button" accessibilityLabel="Reminder actions" accessibilityState={{ expanded: !!menu }}>
               <Ionicons name="ellipsis-vertical" size={21} color={colors.textPrimary} />
@@ -542,7 +612,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
           )}
         </View>
 
-        <Modal visible={canAct && menu !== null} transparent animationType="fade"
+        <Modal visible={showMenuButton && menu !== null} transparent animationType="fade"
           onRequestClose={() => setMenu(menu === 'snooze' ? 'actions' : null)}>
           <SafeAreaView style={styles.menuOverlay} accessibilityViewIsModal>
             <Pressable style={StyleSheet.absoluteFill} onPress={() => setMenu(null)} accessibilityLabel="Close menu" accessibilityRole="button" />
@@ -559,12 +629,18 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
                     <View style={[styles.menuDivider, { backgroundColor: colors.borderDefault }]} />
                     {snoozeOptions.map(option => menuItem(option.label, option.minutes ? 'time-outline' : 'calendar-outline', () => snooze(option.minutes)))}
                   </>
-                ) : (
+                ) : canAct ? (
                   <>
                     {menuItem('Snooze', 'alarm-outline', () => setMenu('snooze'), true)}
                     <View style={[styles.menuDivider, { backgroundColor: colors.borderDefault }]} />
                     {menuItem('Mark as completed', 'checkmark-circle-outline',
                       () => setStatus(personal ? 'Completed' : 'Done, pending confirmation'))}
+                  </>
+                ) : null}
+                {currentTask.isCreatedByMe && menu !== 'snooze' && (
+                  <>
+                    {canAct && <View style={[styles.menuDivider, { backgroundColor: colors.borderDefault }]} />}
+                    {menuItem('Delete reminder', 'trash-outline', confirmDelete, false, true)}
                   </>
                 )}
               </ScrollView>

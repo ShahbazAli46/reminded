@@ -2,15 +2,16 @@ import { api } from './apiClient';
 import { cacheVoiceReply } from './voiceReply';
 import { CryptoService } from './cryptoService';
 import type { ChatMessage } from '../components/chat/ChatBubble';
-import { fromByteArray } from 'base64-js';
 import { decodeReply } from '../utils/chatReply';
 import { decodeFileAttachment } from '../utils/chatFile';
+import { tryEncodeR2VoiceRef } from '../utils/chatVoice';
 
 type ChatSocketEvent =
   | { type: 'chat:ready'; taskId: string }
   | { type: 'chat:delivered'; taskId: string; commentId: string }
   | { type: 'chat:notify'; taskId: string; commentId: string; recipientId: string }
   | { type: 'chat:message'; data: Record<string, any> }
+  | { type: 'task:deleted'; taskId: string }
   | { type: 'typing:start' | 'typing:stop'; userId: number }
   | { type: 'chat:error'; error: string };
 
@@ -19,6 +20,7 @@ interface ChatSocketCallbacks {
   onDelivered: (commentId: string) => Promise<void>;
   onNotify: (event: Extract<ChatSocketEvent, { type: 'chat:notify' }>) => Promise<void>;
   onTyping: (typing: boolean) => void;
+  onTaskDeleted?: (taskId: string) => void;
 }
 
 export async function toChatMessage(row: Record<string, any>, currentUserId?: number, taskKey?: Uint8Array): Promise<ChatMessage> {
@@ -33,13 +35,9 @@ export async function toChatMessage(row: Record<string, any>, currentUserId?: nu
   const fileMeta = decodeFileAttachment(plaintext);
   const replyTo = fileMeta?.replyTo ?? decoded.replyTo;
   if ((row.message_type || row.messageType) === 'voice' && plaintext.startsWith('{')) {
-    const metadata = JSON.parse(plaintext);
-    if (metadata.storage === 'r2' && metadata.objectId && metadata.mediaIv) {
-      const response = await api.createMediaDownloadUrl(row.task_id || row.taskId, metadata.objectId);
-      const download = await fetch(response.data.downloadUrl);
-      if (!download.ok) throw new Error('Could not download voice media');
-      const audio = await CryptoService.decryptBytes(new Uint8Array(await download.arrayBuffer()), metadata.mediaIv, taskKey);
-      content = `data:audio/${metadata.format === 'webm' ? 'webm' : 'mp4'};base64,${fromByteArray(audio)}`;
+    const r2Ref = tryEncodeR2VoiceRef(plaintext);
+    if (r2Ref) {
+      content = r2Ref;
     } else {
       content = await cacheVoiceReply(row.task_id || row.taskId, ciphertext, row.content_iv, plaintext);
     }
@@ -122,6 +120,8 @@ export class ChatSocket {
           events = events.then(async () => {
             if (api.getToken() === token) await this.callbacks.onDelivered(message.commentId);
           }).catch(error => console.warn('Could not save delivery receipt', error));
+        } else if (message.type === 'task:deleted' && message.taskId === this.taskId) {
+          this.callbacks.onTaskDeleted?.(message.taskId);
         } else if (message.type === 'typing:start' || message.type === 'typing:stop') {
           if (Number(message.userId) !== Number(this.currentUserId)) {
             if (this.remoteTypingTimer) {

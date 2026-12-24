@@ -22,6 +22,7 @@ import { useAppStore } from './src/store/useAppStore';
 import { LocalDatabase } from './src/services/localDatabase';
 import { NotificationService } from './src/services/notificationService';
 import { processBackgroundPush, registerBackgroundNotifications } from './src/services/backgroundNotifications';
+import { cleanupTempDecryptedFiles } from './src/services/tempFileCleanup';
 import { IncomingTaskToast } from './src/components/common/IncomingTaskToast';
 
 export default function App() {
@@ -30,6 +31,7 @@ export default function App() {
 
   React.useEffect(() => {
     let disposed = false;
+    cleanupTempDecryptedFiles().catch(() => {});
     const ready = useAppStore.getState().initSession();
     registerBackgroundNotifications().catch((error) => console.warn('[BackgroundPush] Registration failed:', error));
     const hasSession = () => Boolean(useAppStore.getState().authToken);

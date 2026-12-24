@@ -119,6 +119,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId, account
                     audioUrl={message.content || ''} 
                     durationText={message.voiceDuration || 'Voice Note'} 
                     voiceTaskId={taskId}
+                    accountId={accountId}
                   />
                 </View>
               )}
@@ -211,6 +212,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId, account
                     audioUrl={message.content || ''} 
                     durationText={message.voiceDuration || 'Voice Note'} 
                     voiceTaskId={taskId}
+                    accountId={accountId}
                   />
                 </View>
               )}

@@ -4,6 +4,7 @@ import { TaskItem } from '../components/tasks/TaskRowCard';
 import type { ChatMessage } from '../components/chat/ChatBubble';
 import type { ReminderRequest } from '../store/useAppStore';
 import { TaskPhotoStore } from './taskPhotoStore';
+import { cleanupTempDecryptedFiles } from './tempFileCleanup';
 import { LocalDatabase } from './localDatabase';
 import { taskEvents } from '../utils/activity';
 import type { SyncPage, PreparedChange, LocalSyncState, PendingMutation } from './syncTypes';
@@ -186,10 +187,10 @@ export const StorageService = {
     const cursors = parse<Record<string, string>>(await LocalDatabase.getItem(scoped(CHAT_CURSORS_KEY)), {});
     return cursors[taskId];
   },
-  async mergeChatPage(taskId: string, messages: ChatMessage[], cursor: string): Promise<void> {
+  async mergeChatPage(taskId: string, messages: ChatMessage[], cursor: string): Promise<ChatMessage[]> {
     const generation = accountGeneration;
     const key = scoped(CHAT_KEY), cursorKey = scoped(CHAT_CURSORS_KEY), ackKey = scoped(COMMENT_ACKS_KEY);
-    await LocalDatabase.update([key, cursorKey, ackKey], values => {
+    return LocalDatabase.update([key, cursorKey, ackKey], values => {
       if (!activeUserId || generation !== accountGeneration) throw new Error('Chat account changed');
       const chats = parse<Record<string, ChatMessage[]>>(values[key], {});
       const pending = parse<CommentAck[]>(values[ackKey], []);
@@ -197,7 +198,10 @@ export const StorageService = {
       for (const message of messages) mergeComment(thread, message, taskId, pending);
       const cursors = parse<Record<string, string>>(values[cursorKey], {});
       if (cursor) cursors[taskId] = cursor;
-      return { values: { [key]: JSON.stringify(chats), [cursorKey]: JSON.stringify(cursors), [ackKey]: JSON.stringify(pending) }, result: undefined };
+      return {
+        values: { [key]: JSON.stringify(chats), [cursorKey]: JSON.stringify(cursors), [ackKey]: JSON.stringify(pending) },
+        result: thread,
+      };
     });
   },
   async loadCommentAcks() {
@@ -616,6 +620,7 @@ export const StorageService = {
     }));
     await universalStorage.removeItem(SESSION_STORAGE_KEY);
     await universalStorage.removeItem(LOCAL_TASKS_STORAGE_KEY);
+    await cleanupTempDecryptedFiles();
     for (const task of parse<TaskItem[]>(rawTasks, [])) await removePhoto(account, task);
   },
 };

@@ -17,6 +17,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -289,6 +290,19 @@ func (s *Service) NotifyTaskTickUpdate(ctx context.Context, receiverID int64, ta
 			"type":      "task_tick",
 			"taskId":    taskID,
 			"readState": readState,
+		},
+	})
+}
+
+func (s *Service) NotifyTaskDeleted(ctx context.Context, receiverID int64, taskID string) {
+	_ = s.SendToUser(ctx, receiverID, PushNotificationPayload{
+		DataOnly: true,
+		Data: map[string]string{
+			"type":           "task_deleted",
+			"taskId":         taskID,
+			"backgroundSync": "1",
+			"eventId":        "delete:" + taskID,
+			"recipientId":    strconv.FormatInt(receiverID, 10),
 		},
 	})
 }

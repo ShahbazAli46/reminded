@@ -601,11 +601,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     await StorageService.removeLocalTask(taskId);
     await NotificationService.cancelTaskReminders(taskId);
-    set((state) => ({
-      tasks: state.tasks.filter((item) => item.id !== taskId),
-      activeTaskId: state.activeTaskId === taskId ? null : state.activeTaskId,
-      currentScreen: state.activeTaskId === taskId ? 'TaskList' : state.currentScreen,
-    }));
+    set((state) => {
+      const nextChats = { ...state.chatMessages };
+      delete nextChats[taskId];
+      return {
+        tasks: state.tasks.filter((item) => item.id !== taskId),
+        chatMessages: nextChats,
+        activeTaskId: state.activeTaskId === taskId ? null : state.activeTaskId,
+        currentScreen: state.activeTaskId === taskId ? 'TaskList' : state.currentScreen,
+      };
+    });
   },
 
   receiveAssignedTask: (task) => {

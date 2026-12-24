@@ -1,13 +1,16 @@
 package task
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"reminder-backend-go/internal/chat"
 	"reminder-backend-go/internal/config"
 	"reminder-backend-go/internal/contact"
@@ -330,6 +333,28 @@ func (h *Handler) updateFields(w http.ResponseWriter, r *http.Request) {
 	utils.WriteSuccess(w, http.StatusOK, map[string]any{"task": updated}, "Task updated", nil)
 }
 
+func publishTaskDeleteSync(ctx context.Context, tx *sql.Tx, userID int64, taskID string) error {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO user_sync_state (user_id) VALUES (?) ON DUPLICATE KEY UPDATE user_id = VALUES(user_id)`,
+		userID,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE user_sync_state SET latest_sequence = latest_sequence + 1 WHERE user_id = ?`,
+		userID,
+	); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO user_sync_changes (user_id, sequence, entity, operation, entity_id, payload)
+		SELECT user_id, latest_sequence, 'task', 'delete', ?, NULL
+		FROM user_sync_state WHERE user_id = ?`,
+		taskID, userID,
+	)
+	return err
+}
+
 func (h *Handler) deleteTask(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.UserFromContext(r.Context())
 	if !ok {
@@ -337,17 +362,62 @@ func (h *Handler) deleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID := r.PathValue("id")
-	res, err := h.pool.ExecContext(r.Context(), `DELETE FROM tasks WHERE id = ? AND creator_id = ?`, taskID, user.UserID)
+
+	tx, err := h.pool.BeginTx(r.Context(), nil)
 	if err != nil {
 		utils.WriteError(w, http.StatusInternalServerError, "Failed to delete task", err.Error())
 		return
 	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
+	defer tx.Rollback()
+
+	var creatorID int64
+	var assigneeID sql.NullInt64
+	err = tx.QueryRowContext(r.Context(),
+		`SELECT creator_id, assignee_id FROM tasks WHERE id = ? AND creator_id = ? LIMIT 1`,
+		taskID, user.UserID,
+	).Scan(&creatorID, &assigneeID)
+	if err == sql.ErrNoRows {
 		utils.WriteError(w, http.StatusNotFound, "Task not found or not owned by user", nil)
 		return
 	}
-	utils.WriteSuccess(w, http.StatusOK, nil, "Task deleted", nil)
+	if err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to delete task", err.Error())
+		return
+	}
+
+	if err := publishTaskDeleteSync(r.Context(), tx, creatorID, taskID); err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to record task deletion", err.Error())
+		return
+	}
+	if assigneeID.Valid && assigneeID.Int64 != creatorID {
+		if err := publishTaskDeleteSync(r.Context(), tx, assigneeID.Int64, taskID); err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to record task deletion", err.Error())
+			return
+		}
+	}
+
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM tasks WHERE id = ? AND creator_id = ?`, taskID, user.UserID); err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to delete task", err.Error())
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Failed to delete task", err.Error())
+		return
+	}
+
+	if h.chatSvc != nil {
+		h.chatSvc.Hub.Broadcast(taskID, map[string]any{
+			"type":   "task:deleted",
+			"taskId": taskID,
+		}, nil)
+		h.chatSvc.Hub.CloseRoom(taskID)
+	}
+	if h.fcmSvc != nil && assigneeID.Valid && assigneeID.Int64 != creatorID {
+		targetID := assigneeID.Int64
+		go h.fcmSvc.NotifyTaskDeleted(context.Background(), targetID, taskID)
+	}
+
+	utils.WriteSuccess(w, http.StatusOK, map[string]any{"id": taskID}, "Task deleted", nil)
 }
 
 func (h *Handler) updateStatus(w http.ResponseWriter, r *http.Request) {
@@ -481,18 +551,38 @@ func (h *Handler) postComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	createdAt := time.Now().UTC().Truncate(time.Second)
 	_, err = tx.ExecContext(r.Context(),
-		`INSERT INTO task_comments (id, task_id, sender_id, is_system, message_type, encrypted_content, content_iv, voice_duration_seconds, read_state)
-		 VALUES (?, ?, ?, 0, ?, ?, ?, ?, 'sent')`,
-		commentID, taskID, user.UserID, msgType, body.EncryptedContent, body.ContentIV, body.VoiceDurationSeconds,
+		`INSERT INTO task_comments (id, task_id, sender_id, is_system, message_type, encrypted_content, content_iv, voice_duration_seconds, read_state, created_at)
+		 VALUES (?, ?, ?, 0, ?, ?, ?, ?, 'sent', ?)`,
+		commentID, taskID, user.UserID, msgType, body.EncryptedContent, body.ContentIV, body.VoiceDurationSeconds, createdAt,
 	)
 	if err != nil {
+		var mysqlErr *mysql.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+			// Idempotent retry: return the existing comment only if task and sender match.
+			var existingCreatedAt time.Time
+			qErr := h.pool.QueryRowContext(r.Context(),
+				`SELECT created_at FROM task_comments WHERE id = ? AND task_id = ? AND sender_id = ? LIMIT 1`,
+				commentID, taskID, user.UserID,
+			).Scan(&existingCreatedAt)
+			if qErr != nil {
+				utils.WriteError(w, http.StatusConflict, "Message ID already exists", nil)
+				return
+			}
+			utils.WriteSuccess(w, http.StatusOK, map[string]any{
+				"id":        commentID,
+				"taskId":    taskID,
+				"createdAt": existingCreatedAt.UTC().Format(time.RFC3339Nano),
+			}, "Comment already saved", nil)
+			return
+		}
 		utils.WriteError(w, http.StatusInternalServerError, "Failed to post comment", err.Error())
 		return
 	}
 	if body.MediaObjectID != "" {
 		if err := media.RegisterTaskMedia(r.Context(), tx, taskID, []string{body.MediaObjectID}); err != nil {
-			utils.WriteError(w, http.StatusInternalServerError, "Failed to attach voice media", nil)
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to attach media", nil)
 			return
 		}
 	}
@@ -501,13 +591,15 @@ func (h *Handler) postComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	createdAtStr := createdAt.Format(time.RFC3339Nano)
+
 	if h.chatSvc != nil {
 		h.chatSvc.Hub.Broadcast(taskID, map[string]any{"type": "chat:message", "data": map[string]any{
 			"id": commentID, "task_id": taskID, "sender_id": user.UserID, "message_type": msgType,
 			"encrypted_content": body.EncryptedContent, "content_iv": body.ContentIV,
-			"voice_duration_seconds": body.VoiceDurationSeconds, "read_state": "sent", "created_at": time.Now().UTC().Format(time.RFC3339),
+			"voice_duration_seconds": body.VoiceDurationSeconds, "read_state": "sent", "created_at": createdAtStr,
 		}}, nil)
 		h.chatSvc.Committed(taskID, commentID, user.UserID)
 	}
-	utils.WriteSuccess(w, http.StatusCreated, map[string]any{"id": commentID, "taskId": taskID}, "Comment posted", nil)
+	utils.WriteSuccess(w, http.StatusCreated, map[string]any{"id": commentID, "taskId": taskID, "createdAt": createdAtStr}, "Comment posted", nil)
 }

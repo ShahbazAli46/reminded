@@ -100,3 +100,30 @@ func (h *Hub) BroadcastUser(taskID string, userID int64, message any) {
 		_ = client.SendJSON(message)
 	}
 }
+
+// CloseRoom removes all clients in a task room and closes their sockets (e.g. after task deletion).
+func (h *Hub) CloseRoom(taskID string) {
+	h.mu.Lock()
+	room := h.rooms[taskID]
+	if room == nil {
+		h.mu.Unlock()
+		return
+	}
+	targets := make([]*Client, 0, len(room))
+	for client := range room {
+		targets = append(targets, client)
+	}
+	delete(h.rooms, taskID)
+	h.mu.Unlock()
+
+	for _, client := range targets {
+		client.mu.Lock()
+		_ = client.Conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "Task deleted"),
+			time.Now().Add(time.Second),
+		)
+		_ = client.Conn.Close()
+		client.mu.Unlock()
+	}
+}

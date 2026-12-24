@@ -1,6 +1,7 @@
 import { api } from './apiClient';
 import { decodeReply } from '../utils/chatReply';
 import { decodeFileAttachment } from '../utils/chatFile';
+import { tryEncodeR2VoiceRef } from '../utils/chatVoice';
 import { cacheVoiceReply } from './voiceReply';
 import { StorageService } from './storageService';
 import { NotificationService, formatLocalDueDate } from './notificationService';
@@ -107,8 +108,13 @@ export async function syncUserData(
         const decoded = decodeReply(row.message_type, rawPlaintext);
         let content = fileMeta ? fileMeta.fileName : decoded.content;
         if (!fileMeta && row.message_type === 'voice' && content.startsWith('{')) {
-          content = await cacheVoiceReply(prepared.taskId, row.encrypted_content, row.content_iv, content);
-          prepared.raw = null;
+          const r2Ref = tryEncodeR2VoiceRef(content);
+          if (r2Ref) {
+            content = r2Ref;
+          } else {
+            content = await cacheVoiceReply(prepared.taskId, row.encrypted_content, row.content_iv, content);
+            prepared.raw = null;
+          }
         }
         const isMe = Number(row.sender_id) === user.id;
         prepared.comment = {

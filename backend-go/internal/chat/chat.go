@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"reminder-backend-go/internal/config"
@@ -157,16 +159,45 @@ func handleChatWS(w http.ResponseWriter, r *http.Request, pool *sql.DB, cfg *con
 			if msgType == "" {
 				msgType = "text"
 			}
+			createdAt := time.Now().UTC().Truncate(time.Second)
+			dbCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 			_, err := pool.ExecContext(
-				r.Context(),
-				`INSERT INTO task_comments (id, task_id, sender_id, message_type, encrypted_content, content_iv, voice_duration_seconds)
-				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				msgID, taskID, user.UserID, msgType, msg.Payload.EncryptedContent, msg.Payload.ContentIV, msg.Payload.VoiceDurationSeconds,
+				dbCtx,
+				`INSERT INTO task_comments (id, task_id, sender_id, message_type, encrypted_content, content_iv, voice_duration_seconds, created_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				msgID, taskID, user.UserID, msgType, msg.Payload.EncryptedContent, msg.Payload.ContentIV, msg.Payload.VoiceDurationSeconds, createdAt,
 			)
 			if err != nil {
+				var mysqlErr *mysql.MySQLError
+				if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+					// Idempotent retry: echo the already-saved message only if task and sender match.
+					var existingCreatedAt time.Time
+					qErr := pool.QueryRowContext(dbCtx,
+						`SELECT created_at FROM task_comments WHERE id = ? AND task_id = ? AND sender_id = ? LIMIT 1`,
+						msgID, taskID, user.UserID,
+					).Scan(&existingCreatedAt)
+					cancel()
+					if qErr != nil {
+						_ = client.SendJSON(map[string]any{"type": "chat:error", "error": "Message ID conflict"})
+						continue
+					}
+					_ = client.SendJSON(map[string]any{"type": "chat:message", "data": map[string]any{
+						"id":                     msgID,
+						"task_id":                taskID,
+						"sender_id":              user.UserID,
+						"message_type":           msgType,
+						"encrypted_content":      msg.Payload.EncryptedContent,
+						"content_iv":             msg.Payload.ContentIV,
+						"voice_duration_seconds": msg.Payload.VoiceDurationSeconds,
+						"created_at":             existingCreatedAt.UTC().Format(time.RFC3339Nano),
+					}})
+					continue
+				}
+				cancel()
 				_ = client.SendJSON(map[string]any{"type": "chat:error", "error": "Could not process chat message"})
 				continue
 			}
+			cancel()
 			comment := map[string]any{
 				"id":                     msgID,
 				"task_id":                taskID,
@@ -175,7 +206,7 @@ func handleChatWS(w http.ResponseWriter, r *http.Request, pool *sql.DB, cfg *con
 				"encrypted_content":      msg.Payload.EncryptedContent,
 				"content_iv":             msg.Payload.ContentIV,
 				"voice_duration_seconds": msg.Payload.VoiceDurationSeconds,
-				"created_at":             time.Now().UTC().Format(time.RFC3339),
+				"created_at":             createdAt.Format(time.RFC3339Nano),
 			}
 			hub.Broadcast(taskID, map[string]any{"type": "chat:message", "data": comment}, nil)
 			if service != nil {

@@ -219,7 +219,7 @@ export async function openChatDocument(
     throw new Error('Temporary storage unavailable.');
   }
   const safeName = sanitizeFileName(meta.fileName);
-  const targetUri = `${FileSystem.cacheDirectory}${meta.mediaIv.slice(0, 8)}_${safeName}`;
+  const targetUri = `${FileSystem.cacheDirectory}tmpdoc_${meta.mediaIv.slice(0, 8)}_${safeName}`;
   await FileSystem.writeAsStringAsync(targetUri, fromByteArray(bytes), {
     encoding: FileSystem.EncodingType.Base64,
   });

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { openVoiceReply } from '../../services/voiceReply';
+import { getVoiceBars, isVoiceRef } from '../../utils/chatVoice';
 import { Ionicons } from '@expo/vector-icons';
 import { Audio, type AVPlaybackStatus } from 'expo-av';
 import { useTheme } from '../../theme/useTheme';
@@ -10,11 +11,12 @@ import { DEFAULT_API_URL } from '../../services/apiClient';
 interface AudioPlayerProps {
   audioUrl: string;
   voiceTaskId?: string;
+  accountId?: number | null;
   durationText?: string;
   color?: string; // Optional custom tint color for the waveform/icons
 }
 
-export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, voiceTaskId, durationText, color }) => {
+export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, voiceTaskId, accountId = null, durationText, color }) => {
   const { colors } = useTheme();
   const [isPlaying, setIsPlaying] = useState(false);
   const [position, setPosition] = useState(0);
@@ -64,8 +66,8 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, voiceTaskId,
             allowsRecordingIOS: false,
           });
 
-          if (voiceTaskId && audioUrl.startsWith('voice-v1:')) {
-            clip = await openVoiceReply(voiceTaskId, audioUrl);
+          if (voiceTaskId && isVoiceRef(audioUrl)) {
+            clip = await openVoiceReply(voiceTaskId, audioUrl, accountId);
           }
           if (current !== generation.current) return;
           const fullUrl = clip?.uri ?? (/^(https?:|file:|content:|blob:|data:)/.test(audioUrl)
@@ -133,7 +135,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, voiceTaskId,
   };
 
   const progressPercent = duration > 0 ? (position / duration) * 100 : 0;
-  const bars = audioUrl.startsWith('voice-v1:') ? audioUrl.split(':')[2]?.split(',').filter(Boolean).map(Number) : null;
+  const bars = getVoiceBars(audioUrl);
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bgSearch }]}>

@@ -1,13 +1,17 @@
 import { expect, mock, test } from 'bun:test';
 
 const records = new Map(), files = new Map(), keys = new Map();
+let downloadUrlCalls = 0;
+let fetchCalls = 0;
+let mockDownloadBytes = new Uint8Array();
 mock.module('react-native', () => ({ Platform: { OS: 'android' } }));
 mock.module('expo-crypto', () => ({ getRandomValues: bytes => crypto.getRandomValues(bytes) }));
 mock.module('expo-secure-store', () => ({
   getItemAsync: async id => keys.get(id), setItemAsync: async (id, data) => keys.set(id, data),
 }));
 mock.module('expo-file-system', () => ({
-  cacheDirectory: 'file:///cache/', EncodingType: { Base64: 'base64' },
+  cacheDirectory: 'file:///cache/', documentDirectory: 'file:///docs/', EncodingType: { Base64: 'base64' },
+  getInfoAsync: async uri => ({ exists: files.has(uri) }),
   readAsStringAsync: async uri => files.get(uri),
   writeAsStringAsync: async (uri, data) => files.set(uri, data),
   deleteAsync: async uri => files.delete(uri),
@@ -15,7 +19,12 @@ mock.module('expo-file-system', () => ({
 mock.module('../src/services/localDatabase', () => ({ LocalDatabase: {
   getItem: async id => records.get(id), setItem: async (id, data) => records.set(id, data),
 } }));
-mock.module('../src/services/apiClient', () => ({ api: {} }));
+mock.module('../src/services/apiClient', () => ({ api: {
+  createMediaDownloadUrl: async (_taskId, objectId) => {
+    downloadUrlCalls++;
+    return { data: { downloadUrl: `https://r2.test/${objectId}` } };
+  },
+} }));
 const { CryptoService } = await import('../src/services/cryptoService');
 const { waveform, prepareVoiceReply, openVoiceReply } = await import('../src/services/voiceReply');
 const { toChatMessage } = await import('../src/services/chatSocket');
@@ -72,4 +81,67 @@ test('empty and oversized clips are rejected before posting', async () => {
   files.set('large', 'A'.repeat(440004));
   await expect(prepareVoiceReply('empty', [])).rejects.toThrow();
   await expect(prepareVoiceReply('large', [])).rejects.toThrow();
+});
+
+test('R2 voice notes stay metadata-only on decode, deduplicate downloads, and replay offline', async () => {
+  const key = CryptoService.generateTaskKey();
+  await CryptoService.saveTaskKey('task-r2', key);
+  const rawAudio = new Uint8Array(Buffer.from('r2-sample-audio'));
+  const encryptedAudio = await CryptoService.encryptBytes(rawAudio, key);
+  mockDownloadBytes = encryptedAudio.ciphertext;
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    fetchCalls++;
+    await new Promise(resolve => setTimeout(resolve, 10));
+    return { ok: true, arrayBuffer: async () => mockDownloadBytes.slice().buffer };
+  };
+
+  try {
+    const peaks = [2, 6, 12, 8];
+    const metaJson = JSON.stringify({
+      storage: 'r2',
+      objectId: '11111111-1111-1111-1111-111111111111',
+      mediaIv: encryptedAudio.iv,
+      format: 'm4a',
+      peaks,
+    });
+    const encryptedMeta = await CryptoService.encryptText(metaJson, key);
+
+    downloadUrlCalls = 0;
+    fetchCalls = 0;
+    const message = await toChatMessage({
+      id: 'voice-r2-msg',
+      task_id: 'task-r2',
+      sender_id: 7,
+      message_type: 'voice',
+      encrypted_content: encryptedMeta.ciphertext,
+      content_iv: encryptedMeta.iv,
+      voice_duration_seconds: 5,
+    }, 8, key);
+
+    expect(message.content).toBe(`voice-r2-v1:11111111-1111-1111-1111-111111111111:${encryptedAudio.iv}:m4a:2,6,12,8`);
+    expect(downloadUrlCalls).toBe(0);
+    expect(fetchCalls).toBe(0);
+
+    // Two concurrent taps trigger a single R2 download.
+    const [clipA, clipB] = await Promise.all([
+      openVoiceReply('task-r2', message.content, 8),
+      openVoiceReply('task-r2', message.content, 8),
+    ]);
+    expect(downloadUrlCalls).toBe(1);
+    expect(fetchCalls).toBe(1);
+    expect(files.get(clipA.uri)).toBe(Buffer.from('r2-sample-audio').toString('base64'));
+    await clipA.dispose();
+    await clipB.dispose();
+
+    // Replay hits TaskPhotoStore with zero network requests.
+    const replay = await openVoiceReply('task-r2', message.content, 8);
+    expect(downloadUrlCalls).toBe(1);
+    expect(fetchCalls).toBe(1);
+    expect(files.get(replay.uri)).toBe(Buffer.from('r2-sample-audio').toString('base64'));
+    await replay.dispose();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
