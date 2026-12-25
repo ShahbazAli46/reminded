@@ -44,15 +44,20 @@ func main() {
 	defer pool.Close()
 
 	if *initDB {
-		if err := db.InitSchema(pool, *schemaPath); err != nil {
+		migrationPool, err := db.ConnectForMigration(cfg.DB)
+		if err != nil {
+			log.Fatalf("schema migration connection error: %v", err)
+		}
+		if err := db.InitSchema(migrationPool, *schemaPath); err != nil {
+			_ = migrationPool.Close()
 			log.Fatalf("schema init error: %v", err)
 		}
+		_ = migrationPool.Close()
 		log.Println("Database schema initialized successfully.")
 	}
 
 	fcmSvc := fcm.NewService(pool, cfg)
-	waSvc := whatsapp.NewService("")
-	go waSvc.AutoConnect(context.Background())
+	waSvc := whatsapp.NewService(cfg.WhatsApp)
 
 	mux := http.NewServeMux()
 	startTime := time.Now()
@@ -94,6 +99,7 @@ func main() {
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	go func() {

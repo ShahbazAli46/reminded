@@ -1,0 +1,22 @@
+# Sample systemd unit for reminder-backend-go on a 1 vCPU / 2 GB RAM VPS
+# Copy to /etc/systemd/system/reminder-backend.service, adjust paths/user, then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now reminder-backend
+
+[Unit]
+Description=Reminder++ Go Backend
+After=network.target mysql.service
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/reminder-backend
+EnvironmentFile=/opt/reminder-backend/.env
+Environment=GOMEMLIMIT=256MiB
+Environment=GOGC=100
+ExecStart=/opt/reminder-backend/reminder-backend
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

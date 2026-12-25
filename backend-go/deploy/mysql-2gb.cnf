@@ -1,0 +1,21 @@
+# MySQL 8 tuning preset for a 1 vCPU / 2 GB RAM VPS running MySQL + reminder-backend-go
+# Copy to /etc/mysql/mysql.conf.d/99-reminder-2gb.cnf and restart mysql.
+# Adjust innodb_buffer_pool_size down to 256M if other services share this box.
+
+[mysqld]
+# Keep InnoDB memory bounded so Linux never OOM-kills MySQL or Go.
+innodb_buffer_pool_size = 384M
+innodb_log_file_size = 64M
+innodb_buffer_pool_instances = 1
+innodb_flush_log_at_trx_commit = 1
+innodb_flush_method = O_DIRECT
+
+# Disable performance_schema on small 2 GB hosts (saves ~150-300 MB RAM).
+performance_schema = OFF
+
+# Right-size connections for a 1 vCPU host (Go app pool defaults to 10).
+max_connections = 50
+thread_cache_size = 8
+table_open_cache = 400
+tmp_table_size = 32M
+max_heap_table_size = 32M

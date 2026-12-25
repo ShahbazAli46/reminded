@@ -11,15 +11,28 @@ import (
 )
 
 // Connect opens a MySQL connection pool matching the configured limits and verifies connectivity.
+// multiStatements is disabled at runtime for SQL-injection defense-in-depth.
 func Connect(cfg config.DBConfig) (*sql.DB, error) {
+	return openMySQL(cfg, false)
+}
+
+// ConnectForMigration opens a MySQL connection with multiStatements enabled solely for InitSchema.
+func ConnectForMigration(cfg config.DBConfig) (*sql.DB, error) {
+	return openMySQL(cfg, true)
+}
+
+func openMySQL(cfg config.DBConfig, multiStatements bool) (*sql.DB, error) {
 	dsn := fmt.Sprintf(
-		"%s:%s@tcp(%s:%d)/%s?parseTime=true&multiStatements=true&charset=utf8mb4&collation=utf8mb4_unicode_ci",
+		"%s:%s@tcp(%s:%d)/%s?parseTime=true&charset=utf8mb4&collation=utf8mb4_unicode_ci",
 		cfg.User,
 		cfg.Password,
 		cfg.Host,
 		cfg.Port,
 		cfg.Database,
 	)
+	if multiStatements {
+		dsn += "&multiStatements=true"
+	}
 
 	pool, err := sql.Open("mysql", dsn)
 	if err != nil {

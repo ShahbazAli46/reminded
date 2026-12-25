@@ -15,12 +15,15 @@ import (
 	"github.com/gorilla/websocket"
 	"reminder-backend-go/internal/config"
 	"reminder-backend-go/internal/middleware"
+	"reminder-backend-go/internal/utils"
 )
 
 var (
 	ivHexRegex = regexp.MustCompile(`^[a-fA-F0-9]{24}$`)
 	upgrader   = websocket.Upgrader{
-		CheckOrigin: func(r *http.Request) bool { return true },
+		ReadBufferSize:  1024,
+		WriteBufferSize: 1024,
+		CheckOrigin:     func(r *http.Request) bool { return true },
 	}
 )
 
@@ -50,15 +53,6 @@ func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config, servic
 	}))
 }
 
-func closeWithPolicyViolation(conn *websocket.Conn, reason string) {
-	_ = conn.WriteControl(
-		websocket.CloseMessage,
-		websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason),
-		time.Now().Add(time.Second),
-	)
-	_ = conn.Close()
-}
-
 func isTaskParticipant(ctx context.Context, pool *sql.DB, taskID string, userID int64) (bool, error) {
 	var id string
 	err := pool.QueryRowContext(
@@ -76,36 +70,48 @@ func isTaskParticipant(ctx context.Context, pool *sql.DB, taskID string, userID 
 }
 
 func handleChatWS(w http.ResponseWriter, r *http.Request, pool *sql.DB, cfg *config.Config, hub *Hub, service *Service) {
-	conn, err := upgrader.Upgrade(w, r, nil)
-	if err != nil {
-		return
-	}
-
+	// Authenticate and authorize before upgrading so unauthenticated requests never allocate a socket.
 	authHeader := r.Header.Get("Authorization")
 	if !strings.HasPrefix(authHeader, "Bearer ") {
-		closeWithPolicyViolation(conn, "Unauthorized")
+		utils.WriteError(w, http.StatusUnauthorized, "Unauthorized", nil)
 		return
 	}
-	token := strings.TrimPrefix(authHeader, "Bearer ")
+	token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
 	user, err := middleware.AuthenticateBearerToken(token, cfg.JWTSecret)
 	if err != nil {
-		closeWithPolicyViolation(conn, "Unauthorized")
+		utils.WriteError(w, http.StatusUnauthorized, "Unauthorized", nil)
 		return
 	}
 
 	taskID := r.PathValue("taskId")
 	participant, err := isTaskParticipant(r.Context(), pool, taskID, user.UserID)
-	if err != nil || !participant {
-		closeWithPolicyViolation(conn, "Not a participant in this chat")
+	if err != nil {
+		utils.WriteError(w, http.StatusInternalServerError, "Could not verify chat access", nil)
+		return
+	}
+	if !participant {
+		utils.WriteError(w, http.StatusForbidden, "Not a participant in this chat", nil)
 		return
 	}
 
-	client := &Client{Conn: conn, UserID: user.UserID}
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+
+	conn.SetReadLimit(maxIncomingMessageBytes)
+	_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(pongWait))
+	})
+
+	client := NewClient(conn, user.UserID)
+	client.StartWritePump()
 	hub.Join(taskID, client)
 	defer func() {
 		hub.Leave(taskID, client)
 		hub.Broadcast(taskID, map[string]any{"type": "typing:stop", "userId": user.UserID}, client)
-		_ = conn.Close()
+		client.Close()
 	}()
 
 	_ = client.SendJSON(map[string]any{"type": "chat:ready", "taskId": taskID})
@@ -115,6 +121,7 @@ func handleChatWS(w http.ResponseWriter, r *http.Request, pool *sql.DB, cfg *con
 		if err != nil {
 			break
 		}
+		_ = conn.SetReadDeadline(time.Now().Add(pongWait))
 
 		var msg incomingMessage
 		if err := json.Unmarshal(raw, &msg); err != nil {

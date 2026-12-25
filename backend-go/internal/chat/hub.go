@@ -1,17 +1,95 @@
 package chat
 
 import (
+	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
 
+var (
+	// Tuned for mobile networks and reverse proxies (Nginx/Caddy/Cloudflare).
+	pingPeriod              = 25 * time.Second
+	pongWait                = 60 * time.Second
+	writeWait               = 10 * time.Second
+	clientSendBufferSize    = 32
+	maxIncomingMessageBytes = int64(64 * 1024)
+)
+
 type Client struct {
 	Conn         *websocket.Conn
 	UserID       int64
+	send         chan []byte
+	done         chan struct{}
+	closeOnce    sync.Once
 	mu           sync.Mutex
+	writeMu      sync.Mutex
 	lastTypingAt time.Time
+}
+
+// NewClient constructs a WebSocket client with a bounded outgoing send queue.
+func NewClient(conn *websocket.Conn, userID int64) *Client {
+	return &Client{
+		Conn:   conn,
+		UserID: userID,
+		send:   make(chan []byte, clientSendBufferSize),
+		done:   make(chan struct{}),
+	}
+}
+
+// StartWritePump runs a single goroutine that owns outgoing frames and ping heartbeats.
+func (c *Client) StartWritePump() {
+	if c.send == nil || c.done == nil {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(pingPeriod)
+		defer func() {
+			ticker.Stop()
+			c.Close()
+		}()
+
+		for {
+			select {
+			case msg, ok := <-c.send:
+				_ = c.Conn.SetWriteDeadline(time.Now().Add(writeWait))
+				if !ok {
+					_ = c.Conn.WriteMessage(websocket.CloseMessage, nil)
+					return
+				}
+				if err := c.Conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+					return
+				}
+			case <-ticker.C:
+				_ = c.Conn.SetWriteDeadline(time.Now().Add(writeWait))
+				if err := c.Conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+					return
+				}
+			case <-c.done:
+				return
+			}
+		}
+	}()
+}
+
+// Close terminates the client's write pump and underlying socket safely at most once.
+func (c *Client) Close() {
+	if c.done == nil {
+		c.closeOnce.Do(func() {
+			if c.Conn != nil {
+				_ = c.Conn.Close()
+			}
+		})
+		return
+	}
+	c.closeOnce.Do(func() {
+		close(c.done)
+		if c.Conn != nil {
+			_ = c.Conn.Close()
+		}
+	})
 }
 
 func (c *Client) AllowTyping(minInterval time.Duration) bool {
@@ -31,10 +109,35 @@ func (c *Client) ResetTypingThrottle() {
 	c.lastTypingAt = time.Time{}
 }
 
+// SendJSON enqueues a JSON message without blocking room broadcasts.
+// If the client's send buffer is full (stalled connection), it closes the client.
 func (c *Client) SendJSON(v any) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.Conn.WriteJSON(v)
+	payload, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if c.send == nil || c.done == nil {
+		c.writeMu.Lock()
+		defer c.writeMu.Unlock()
+		_ = c.Conn.SetWriteDeadline(time.Now().Add(writeWait))
+		return c.Conn.WriteMessage(websocket.TextMessage, payload)
+	}
+
+	select {
+	case <-c.done:
+		return websocket.ErrCloseSent
+	default:
+	}
+
+	select {
+	case c.send <- payload:
+		return nil
+	case <-c.done:
+		return websocket.ErrCloseSent
+	default:
+		c.Close()
+		return errors.New("client send buffer full")
+	}
 }
 
 type Hub struct {
@@ -117,13 +220,13 @@ func (h *Hub) CloseRoom(taskID string) {
 	h.mu.Unlock()
 
 	for _, client := range targets {
-		client.mu.Lock()
-		_ = client.Conn.WriteControl(
-			websocket.CloseMessage,
-			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "Task deleted"),
-			time.Now().Add(time.Second),
-		)
-		_ = client.Conn.Close()
-		client.mu.Unlock()
+		if client.Conn != nil {
+			_ = client.Conn.WriteControl(
+				websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseNormalClosure, "Task deleted"),
+				time.Now().Add(time.Second),
+			)
+		}
+		client.Close()
 	}
 }

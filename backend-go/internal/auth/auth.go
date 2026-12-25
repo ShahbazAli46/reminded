@@ -128,8 +128,7 @@ func handleSendOTP(pool *sql.DB, cfg *config.Config, wa *whatsapp.Service) http.
 
 		whatsappSent := false
 		if wa != nil && wa.IsReady() {
-			msg := fmt.Sprintf("Your Reminder++ verification code is: %s\n\nThis code expires in 5 minutes.", otpCode)
-			if _, err := wa.SendMessage(r.Context(), normalized, msg); err != nil {
+			if _, err := wa.SendOTP(r.Context(), normalized, otpCode); err != nil {
 				log.Printf("[WhatsApp] Failed to send OTP to %s: %v", normalized, err)
 			} else {
 				whatsappSent = true

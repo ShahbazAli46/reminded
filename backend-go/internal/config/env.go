@@ -33,17 +33,28 @@ type FirebaseConfig struct {
 	PrivateKey  string
 }
 
+type WhatsAppConfig struct {
+	PhoneNumberID    string
+	AccessToken      string
+	APIVersion       string
+	BaseURL          string
+	OTPTemplateName  string
+	OTPTemplateLang  string
+	IncludeOTPButton bool
+}
+
 type Config struct {
-	Port                          int
-	NodeEnv                       string
-	AppURL                        string
-	CORSOrigins                   []string
-	AdminAPIKey                   string
-	JWTSecret                     string
-	R2                            R2Config
-	DB                            DBConfig
-	AndroidBackgroundPushEnabled  bool
-	Firebase                      FirebaseConfig
+	Port                         int
+	NodeEnv                      string
+	AppURL                       string
+	CORSOrigins                  []string
+	AdminAPIKey                  string
+	JWTSecret                    string
+	R2                           R2Config
+	DB                           DBConfig
+	AndroidBackgroundPushEnabled bool
+	Firebase                     FirebaseConfig
+	WhatsApp                     WhatsAppConfig
 }
 
 func Load() (*Config, error) {
@@ -99,6 +110,15 @@ func Load() (*Config, error) {
 			ProjectID:   os.Getenv("FIREBASE_PROJECT_ID"),
 			ClientEmail: os.Getenv("FIREBASE_CLIENT_EMAIL"),
 			PrivateKey:  strings.ReplaceAll(os.Getenv("FIREBASE_PRIVATE_KEY"), `\n`, "\n"),
+		},
+		WhatsApp: WhatsAppConfig{
+			PhoneNumberID:    strings.TrimSpace(os.Getenv("WHATSAPP_PHONE_NUMBER_ID")),
+			AccessToken:      strings.TrimSpace(os.Getenv("WHATSAPP_ACCESS_TOKEN")),
+			APIVersion:       getEnv("WHATSAPP_API_VERSION", "v22.0"),
+			BaseURL:          strings.TrimRight(getEnv("WHATSAPP_API_BASE_URL", "https://graph.facebook.com"), "/"),
+			OTPTemplateName:  strings.TrimSpace(os.Getenv("WHATSAPP_OTP_TEMPLATE_NAME")),
+			OTPTemplateLang:  getEnv("WHATSAPP_OTP_TEMPLATE_LANG", "en_US"),
+			IncludeOTPButton: getEnv("WHATSAPP_OTP_TEMPLATE_HAS_BUTTON", "true") != "false",
 		},
 	}, nil
 }

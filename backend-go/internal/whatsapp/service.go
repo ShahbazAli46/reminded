@@ -1,311 +1,232 @@
 package whatsapp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
-	"os"
-	"path/filepath"
+	"io"
+	"net/http"
 	"regexp"
+	"strings"
 	"sync"
+	"time"
 
-	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/proto/waE2E"
-	"go.mau.fi/whatsmeow/store/sqlstore"
-	"go.mau.fi/whatsmeow/types"
-	"go.mau.fi/whatsmeow/types/events"
-	waLog "go.mau.fi/whatsmeow/util/log"
-	"google.golang.org/protobuf/proto"
-	_ "modernc.org/sqlite"
+	"reminder-backend-go/internal/config"
 )
 
 type Status string
 
 const (
-	StatusDisconnected     Status = "disconnected"
-	StatusInitializing     Status = "initializing"
-	StatusPairingCodeReady Status = "pairing_code_ready"
-	StatusAuthenticated    Status = "authenticated"
-	StatusReady            Status = "ready"
-	StatusAuthFailure      Status = "auth_failure"
+	StatusNotConfigured Status = "not_configured"
+	StatusReady         Status = "ready"
 )
 
 type StatusInfo struct {
-	Status         Status  `json:"status"`
-	ConnectedPhone *string `json:"connectedPhone"`
-	PairingCode    *string `json:"pairingCode"`
-	LastError      *string `json:"lastError"`
+	Status        Status  `json:"status"`
+	Configured    bool    `json:"configured"`
+	PhoneNumberID string  `json:"phoneNumberId,omitempty"`
+	APIVersion    string  `json:"apiVersion"`
+	OTPTemplate   string  `json:"otpTemplate,omitempty"`
+	LastError     *string `json:"lastError"`
 }
 
 var nonDigitsRegex = regexp.MustCompile(`[^\d]`)
 
+// Service sends WhatsApp messages and OTP templates via Meta's official WhatsApp Cloud API.
 type Service struct {
-	mu             sync.Mutex
-	client         *whatsmeow.Client
-	container      *sqlstore.Container
-	dbPath         string
-	status         Status
-	connectedPhone string
-	pairingCode    string
-	lastError      string
+	cfg        config.WhatsAppConfig
+	httpClient *http.Client
+
+	mu        sync.Mutex
+	lastError string
 }
 
-func NewService(dbPath string) *Service {
-	if dbPath == "" {
-		dbPath = filepath.Join(".", ".wwebjs_auth", "whatsmeow.db")
+func NewService(cfg config.WhatsAppConfig) *Service {
+	if cfg.APIVersion == "" {
+		cfg.APIVersion = "v22.0"
 	}
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = "https://graph.facebook.com"
+	}
+	if cfg.OTPTemplateLang == "" {
+		cfg.OTPTemplateLang = "en_US"
+	}
+	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
+
 	return &Service{
-		dbPath: dbPath,
-		status: StatusDisconnected,
+		cfg: cfg,
+		httpClient: &http.Client{
+			Timeout: 10 * time.Second,
+		},
 	}
+}
+
+func (s *Service) IsReady() bool {
+	return s.cfg.PhoneNumberID != "" && s.cfg.AccessToken != ""
 }
 
 func (s *Service) GetStatus() StatusInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var phone, code, lastErr *string
-	if s.connectedPhone != "" {
-		p := s.connectedPhone
-		phone = &p
+	configured := s.IsReady()
+	status := StatusNotConfigured
+	if configured {
+		status = StatusReady
 	}
-	if s.pairingCode != "" {
-		c := s.pairingCode
-		code = &c
-	}
+
+	var lastErr *string
 	if s.lastError != "" {
 		e := s.lastError
 		lastErr = &e
 	}
 
 	return StatusInfo{
-		Status:         s.status,
-		ConnectedPhone: phone,
-		PairingCode:    code,
-		LastError:      lastErr,
+		Status:        status,
+		Configured:    configured,
+		PhoneNumberID: s.cfg.PhoneNumberID,
+		APIVersion:    s.cfg.APIVersion,
+		OTPTemplate:   s.cfg.OTPTemplateName,
+		LastError:     lastErr,
 	}
-}
-
-func (s *Service) IsReady() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.status == StatusReady && s.client != nil && s.client.IsConnected()
 }
 
 func sanitizeDigits(phoneNumber string) string {
 	return nonDigitsRegex.ReplaceAllString(phoneNumber, "")
 }
 
-func (s *Service) ensureClientLocked(ctx context.Context) (*whatsmeow.Client, error) {
-	if s.client != nil {
-		return s.client, nil
+// SendOTP sends a verification code using Meta's approved authentication template when configured,
+// or falls back to a plain text message if no template name is set.
+func (s *Service) SendOTP(ctx context.Context, phoneNumber, otpCode string) (string, error) {
+	if s.cfg.OTPTemplateName == "" {
+		msg := fmt.Sprintf("Your Reminder++ verification code is: %s\n\nThis code expires in 5 minutes.", otpCode)
+		return s.SendMessage(ctx, phoneNumber, msg)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(s.dbPath), 0o755); err != nil {
-		return nil, fmt.Errorf("create whatsapp store dir: %w", err)
-	}
-
-	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)", s.dbPath)
-	container, err := sqlstore.New(ctx, "sqlite", dsn, waLog.Noop)
-	if err != nil {
-		return nil, fmt.Errorf("open whatsapp sqlite store: %w", err)
-	}
-
-	deviceStore, err := container.GetFirstDevice(ctx)
-	if err != nil {
-		_ = container.Close()
-		return nil, fmt.Errorf("get whatsapp device store: %w", err)
-	}
-
-	client := whatsmeow.NewClient(deviceStore, waLog.Noop)
-	client.AddEventHandler(s.handleEvent)
-
-	s.container = container
-	s.client = client
-	return client, nil
-}
-
-func (s *Service) handleEvent(evt any) {
-	switch e := evt.(type) {
-	case *events.Connected:
-		s.mu.Lock()
-		s.status = StatusReady
-		s.pairingCode = ""
-		s.lastError = ""
-		if s.client != nil && s.client.Store.ID != nil {
-			s.connectedPhone = s.client.Store.ID.User
-		}
-		phone := s.connectedPhone
-		s.mu.Unlock()
-		log.Printf("[WhatsApp] Ready as %s", phone)
-	case *events.PairSuccess:
-		s.mu.Lock()
-		s.status = StatusAuthenticated
-		s.pairingCode = ""
-		s.lastError = ""
-		s.connectedPhone = e.ID.User
-		s.mu.Unlock()
-		log.Printf("[WhatsApp] Paired as %s", e.ID.User)
-	case *events.LoggedOut:
-		s.mu.Lock()
-		s.status = StatusDisconnected
-		s.connectedPhone = ""
-		s.pairingCode = ""
-		s.lastError = e.Reason.String()
-		s.mu.Unlock()
-		log.Printf("[WhatsApp] Logged out: %s", e.Reason.String())
-	case *events.Disconnected:
-		s.mu.Lock()
-		if s.status == StatusReady || s.status == StatusAuthenticated {
-			s.status = StatusDisconnected
-		}
-		s.lastError = "Disconnected"
-		s.mu.Unlock()
-		log.Println("[WhatsApp] Disconnected")
-	}
-}
-
-// AutoConnect reconnects automatically on startup if an existing session is stored.
-func (s *Service) AutoConnect(ctx context.Context) {
-	s.mu.Lock()
-	client, err := s.ensureClientLocked(ctx)
-	if err != nil {
-		s.lastError = err.Error()
-		s.mu.Unlock()
-		log.Printf("[WhatsApp] Auto-connect init error: %v", err)
-		return
-	}
-	hasSession := client.Store.ID != nil
-	s.mu.Unlock()
-
-	if !hasSession {
-		return
-	}
-
-	s.mu.Lock()
-	s.status = StatusInitializing
-	s.mu.Unlock()
-
-	if err := client.Connect(); err != nil {
-		s.mu.Lock()
-		s.status = StatusDisconnected
-		s.lastError = err.Error()
-		s.mu.Unlock()
-		log.Printf("[WhatsApp] Auto-connect failed: %v", err)
-	}
-}
-
-// ConnectWithPairingCode connects WhatsApp using an 8-character pairing code.
-func (s *Service) ConnectWithPairingCode(ctx context.Context, phoneNumber string) (string, Status, error) {
 	digits := sanitizeDigits(phoneNumber)
 	if len(digits) < 7 || len(digits) > 15 {
-		return "", StatusDisconnected, errors.New("Invalid phone number. Include country code digits only (e.g., 923001234567).")
-	}
-
-	s.mu.Lock()
-	if s.status == StatusReady && s.client != nil && s.client.IsConnected() {
-		s.mu.Unlock()
-		return "", StatusReady, nil
-	}
-	s.status = StatusInitializing
-	s.lastError = ""
-	s.pairingCode = ""
-	client, err := s.ensureClientLocked(ctx)
-	s.mu.Unlock()
-	if err != nil {
-		s.mu.Lock()
-		s.status = StatusDisconnected
-		s.lastError = err.Error()
-		s.mu.Unlock()
-		return "", StatusDisconnected, err
-	}
-
-	if !client.IsConnected() {
-		if err := client.Connect(); err != nil {
-			s.mu.Lock()
-			s.status = StatusDisconnected
-			s.lastError = err.Error()
-			s.mu.Unlock()
-			return "", StatusDisconnected, err
-		}
-	}
-
-	if client.Store.ID != nil {
-		s.mu.Lock()
-		s.status = StatusReady
-		s.connectedPhone = client.Store.ID.User
-		s.mu.Unlock()
-		return "", StatusReady, nil
-	}
-
-	code, err := client.PairPhone(ctx, digits, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
-	if err != nil {
-		s.mu.Lock()
-		s.status = StatusAuthFailure
-		s.lastError = err.Error()
-		s.mu.Unlock()
-		return "", StatusAuthFailure, err
-	}
-
-	s.mu.Lock()
-	s.pairingCode = code
-	s.status = StatusPairingCodeReady
-	s.lastError = ""
-	s.mu.Unlock()
-
-	return code, StatusPairingCodeReady, nil
-}
-
-// SendMessage sends a plain text WhatsApp message to the given phone number.
-func (s *Service) SendMessage(ctx context.Context, phoneNumber, text string) (string, error) {
-	s.mu.Lock()
-	client := s.client
-	status := s.status
-	s.mu.Unlock()
-
-	if status != StatusReady || client == nil || !client.IsConnected() {
-		return "", fmt.Errorf("WhatsApp client is not ready (status: %s)", status)
-	}
-
-	digits := sanitizeDigits(phoneNumber)
-	if digits == "" {
 		return "", errors.New("Invalid recipient phone number.")
 	}
 
-	jid := types.NewJID(digits, types.DefaultUserServer)
-	msg := &waE2E.Message{
-		Conversation: proto.String(text),
+	components := []map[string]any{
+		{
+			"type": "body",
+			"parameters": []map[string]any{
+				{"type": "text", "text": otpCode},
+			},
+		},
+	}
+	if s.cfg.IncludeOTPButton {
+		components = append(components, map[string]any{
+			"type":     "button",
+			"sub_type": "url",
+			"index":    "0",
+			"parameters": []map[string]any{
+				{"type": "text", "text": otpCode},
+			},
+		})
 	}
 
-	resp, err := client.SendMessage(ctx, jid, msg)
-	if err != nil {
-		return "", err
+	payload := map[string]any{
+		"messaging_product": "whatsapp",
+		"to":                digits,
+		"type":              "template",
+		"template": map[string]any{
+			"name":       s.cfg.OTPTemplateName,
+			"language":   map[string]string{"code": s.cfg.OTPTemplateLang},
+			"components": components,
+		},
 	}
-	return string(resp.ID), nil
+	return s.sendPayload(ctx, payload)
 }
 
-// Disconnect logs out and resets the WhatsApp client session.
-func (s *Service) Disconnect(ctx context.Context) error {
-	s.mu.Lock()
-	client := s.client
-	container := s.container
-	s.client = nil
-	s.container = nil
-	s.status = StatusDisconnected
-	s.connectedPhone = ""
-	s.pairingCode = ""
-	s.lastError = ""
-	s.mu.Unlock()
+// SendMessage sends a plain text WhatsApp message via Meta Cloud API.
+func (s *Service) SendMessage(ctx context.Context, phoneNumber, text string) (string, error) {
+	digits := sanitizeDigits(phoneNumber)
+	if len(digits) < 7 || len(digits) > 15 {
+		return "", errors.New("Invalid recipient phone number.")
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", errors.New("Message text is required.")
+	}
 
-	if client != nil {
-		if client.IsLoggedIn() {
-			_ = client.Logout(ctx)
+	payload := map[string]any{
+		"messaging_product": "whatsapp",
+		"to":                digits,
+		"type":              "text",
+		"text": map[string]any{
+			"preview_url": false,
+			"body":        text,
+		},
+	}
+	return s.sendPayload(ctx, payload)
+}
+
+func (s *Service) sendPayload(ctx context.Context, payload map[string]any) (string, error) {
+	if !s.IsReady() {
+		return "", errors.New("WhatsApp Cloud API is not configured (WHATSAPP_PHONE_NUMBER_ID and WHATSAPP_ACCESS_TOKEN required)")
+	}
+
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("encode whatsapp payload: %w", err)
+	}
+
+	endpoint := fmt.Sprintf("%s/%s/%s/messages", s.cfg.BaseURL, s.cfg.APIVersion, s.cfg.PhoneNumberID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", fmt.Errorf("build whatsapp request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+s.cfg.AccessToken)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		s.setLastError(err.Error())
+		return "", fmt.Errorf("whatsapp api request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("read whatsapp response: %w", err)
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var metaErr struct {
+			Error struct {
+				Message string `json:"message"`
+				Code    int    `json:"code"`
+			} `json:"error"`
 		}
-		client.Disconnect()
+		errMsg := fmt.Sprintf("whatsapp api rejected request (%d)", resp.StatusCode)
+		if json.Unmarshal(respBody, &metaErr) == nil && metaErr.Error.Message != "" {
+			errMsg = fmt.Sprintf("whatsapp api error (%d/%d): %s", resp.StatusCode, metaErr.Error.Code, metaErr.Error.Message)
+		}
+		s.setLastError(errMsg)
+		return "", errors.New(errMsg)
 	}
-	if container != nil {
-		_ = container.Close()
+
+	var parsed struct {
+		Messages []struct {
+			ID string `json:"id"`
+		} `json:"messages"`
 	}
-	return nil
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return "", fmt.Errorf("decode whatsapp response: %w", err)
+	}
+
+	s.setLastError("")
+	if len(parsed.Messages) > 0 {
+		return parsed.Messages[0].ID, nil
+	}
+	return "", nil
+}
+
+func (s *Service) setLastError(msg string) {
+	s.mu.Lock()
+	s.lastError = msg
+	s.mu.Unlock()
 }

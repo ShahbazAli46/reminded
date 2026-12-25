@@ -80,8 +80,10 @@ func TestCommittedLiveNotificationRecipientAndSuppression(t *testing.T) {
 					t.Fatal(err)
 				}
 				peer := <-connections
-				t.Cleanup(func() { conn.Close(); peer.Close() })
-				service.Hub.Join("task", &Client{Conn: peer, UserID: id})
+				client := NewClient(peer, id)
+				client.StartWritePump()
+				t.Cleanup(func() { conn.Close(); client.Close() })
+				service.Hub.Join("task", client)
 				return conn
 			}
 			sender, recipient := connect(1), connect(2)
