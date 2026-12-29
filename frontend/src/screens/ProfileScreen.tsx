@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Linking,
-  Modal,
   Platform,
   SafeAreaView,
   ScrollView,
@@ -236,6 +235,23 @@ export const ProfileScreen: React.FC = () => {
     showAlert({ icon: 'open-outline', title: fallbackTitle, message: fallbackMessage });
   };
 
+  const handleNotificationsToggle = () => {
+    if (!notificationsEnabled) {
+      toggleNotifications();
+      return;
+    }
+    showAlert({
+      icon: 'notifications-off-outline',
+      title: 'Turn off notifications?',
+      message:
+        'Remindd relies on notifications for reminder alarms, shared updates, and new messages. If you turn them off, you may miss important reminders.',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Okay',
+      destructive: true,
+      onConfirm: () => toggleNotifications(),
+    });
+  };
+
   const handleLogoutPress = () => {
     showAlert({
       icon: 'log-out-outline',
@@ -352,7 +368,7 @@ export const ProfileScreen: React.FC = () => {
             rightElement={
               <Switch
                 value={notificationsEnabled}
-                onValueChange={toggleNotifications}
+                onValueChange={handleNotificationsToggle}
                 trackColor={{ false: colors.borderStrong, true: colors.primaryLight }}
                 thumbColor={notificationsEnabled ? colors.primary : colors.bgSurface}
               />
@@ -483,51 +499,47 @@ export const ProfileScreen: React.FC = () => {
       />
 
       {/* Edit Name Modal */}
-      <Modal
+      <ModalShell
         visible={isEditingName}
-        transparent
-        animationType="fade"
-        onRequestClose={() => !isSaving && setIsEditingName(false)}
+        onClose={() => !isSaving && setIsEditingName(false)}
+        variant="center"
+        contentStyle={{ backgroundColor: colors.bgCard }}
       >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.editModalCard, { backgroundColor: colors.bgCard, borderRadius: radius.lg }, shadows.modal]}>
-            <Text style={[styles.modalTitle, { color: colors.textPrimary, fontFamily: fontFamily.bold }]}>
-              Edit profile name
-            </Text>
-            <Text style={[styles.modalSubtitle, { color: colors.textSecondary, fontFamily: fontFamily.regular }]}>
-              This is the display name your contacts see when you share reminders.
-            </Text>
+        <Text style={[styles.modalTitle, { color: colors.textPrimary, fontFamily: fontFamily.bold }]}>
+          Edit profile name
+        </Text>
+        <Text style={[styles.modalSubtitle, { color: colors.textSecondary, fontFamily: fontFamily.regular }]}>
+          This is the display name your contacts see when you share reminders.
+        </Text>
 
-            <TextInput
-              label="Full name"
-              value={editedName}
-              onChangeText={(val) => {
-                setEditedName(val);
-                if (nameError) setNameError('');
-              }}
-              placeholder="e.g. Shahbaz Ali"
-              error={nameError || undefined}
-              autoFocus
-            />
+        <TextInput
+          label="Full name"
+          value={editedName}
+          onChangeText={(val) => {
+            setEditedName(val);
+            if (nameError) setNameError('');
+          }}
+          placeholder="e.g. Shahbaz Ali"
+          error={nameError || undefined}
+          autoFocus
+        />
 
-            <View style={styles.modalButtonRow}>
-              <Button
-                title="Cancel"
-                variant="text"
-                onPress={() => setIsEditingName(false)}
-                disabled={isSaving}
-                style={{ flex: 1, marginRight: 8 }}
-              />
-              <Button
-                title={isSaving ? 'Saving...' : 'Save'}
-                onPress={handleSaveName}
-                style={{ flex: 1, marginLeft: 8 }}
-                disabled={!editedName.trim() || isSaving}
-              />
-            </View>
-          </View>
+        <View style={styles.modalButtonRow}>
+          <Button
+            title="Cancel"
+            variant="text"
+            onPress={() => setIsEditingName(false)}
+            disabled={isSaving}
+            style={{ flex: 1, marginRight: 8 }}
+          />
+          <Button
+            title={isSaving ? 'Saving...' : 'Save'}
+            onPress={handleSaveName}
+            style={{ flex: 1, marginLeft: 8 }}
+            disabled={!editedName.trim() || isSaving}
+          />
         </View>
-      </Modal>
+      </ModalShell>
 
       {/* Default Reminder Alert Picker */}
       <ModalShell visible={showAlertPicker} onClose={() => setShowAlertPicker(false)}>
@@ -770,17 +782,6 @@ const styles = StyleSheet.create({
   rowValue: {
     fontSize: 13,
     lineHeight: 18,
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  editModalCard: {
-    width: '100%',
-    padding: 20,
   },
   modalTitle: {
     fontSize: 18,
