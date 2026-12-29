@@ -33,6 +33,17 @@ function description(item: Item) {
     case 'accepted': return 'accepted a reminder';
   }
 }
+function scheduleLabels(previous: string, next: string) {
+  const from = new Date(previous), to = new Date(next);
+  const sameDay = from.toDateString() === to.toDateString();
+  const format = (date: Date) => date.toLocaleString(undefined, {
+    hour: 'numeric', minute: '2-digit',
+    ...(!sameDay && { month: 'short', day: 'numeric' }),
+    ...(from.getFullYear() !== to.getFullYear() && { year: 'numeric' }),
+  });
+  return [format(from), format(to)];
+}
+
 function relativeTime(at: number, now: number) {
   const minutes = Math.max(0, Math.floor((now - at) / 60000));
   if (minutes < 1) return 'Now';
@@ -74,11 +85,12 @@ export const ActivityScreen: React.FC = () => {
   const renderItem = ({ item }: { item: Item }) => {
     const task = tasks.find(task => task.id === item.taskId);
     const canConfirm = item.kind === 'confirmation' && task?.isCreatedByMe && task.status === 'Done, pending confirmation';
+    const schedule = item.previousDueAt && item.newDueAt ? scheduleLabels(item.previousDueAt, item.newDueAt) : null;
     const canOpen = !!task;
     const initials = item.name.trim().split(/\s+/).map(word => word[0]).join('').slice(0, 2).toUpperCase();
     return <View style={[styles.row, { borderBottomColor: colors.borderLight, backgroundColor: item.unread ? colors.bgCard : 'transparent' }]}>
       <TouchableOpacity onPress={() => open(item)} disabled={!canOpen} accessibilityRole={canOpen ? 'button' : undefined}
-        accessibilityLabel={`${item.name} ${description(item)}. ${item.title}. ${item.unread ? 'Unread.' : ''}`} activeOpacity={0.7} style={styles.rowMain}>
+        accessibilityLabel={`${item.name} ${description(item)}. ${item.title}. ${schedule ? schedule.join(' to ') : ''} ${item.unread ? 'Unread.' : ''}`} activeOpacity={0.7} style={styles.rowMain}>
         <View style={styles.avatar}><Avatar initials={initials} size={34} />
           <View style={[styles.eventIcon, { backgroundColor: colors.bgCard, borderColor: colors.bgCard }]}>
             <Ionicons name={icons[item.kind]} size={12} color={colors.primary} />
@@ -89,6 +101,10 @@ export const ActivityScreen: React.FC = () => {
             <Text style={styles.name}>{item.name}</Text>{' '}{description(item)}
           </Text>
           {!!item.title && <Text numberOfLines={1} style={[styles.taskTitle, { color: colors.textSecondary }]}>{item.title}</Text>}
+          {schedule && <Text style={[styles.taskTitle, { color: colors.textSecondary }]}>
+            <Text style={{ textDecorationLine: 'line-through' }}>{schedule[0]}</Text>
+            {' → '}<Text style={{ color: colors.primary }}>{schedule[1]}</Text>
+          </Text>}
         </View>
         <View style={styles.trailing}>
           <Text style={[styles.time, { color: item.unread ? colors.primary : colors.textSecondary }]}>{relativeTime(item.at, now)}</Text>

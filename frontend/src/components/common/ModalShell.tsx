@@ -12,6 +12,7 @@ import { useTheme } from '../../theme/useTheme';
 interface ModalShellProps {
   visible: boolean;
   onClose: () => void;
+  onDismiss?: () => void;
   children: React.ReactNode;
   variant?: 'bottomSheet' | 'center';
   contentStyle?: ViewStyle;
@@ -20,6 +21,7 @@ interface ModalShellProps {
 export const ModalShell: React.FC<ModalShellProps> = ({
   visible,
   onClose,
+  onDismiss,
   children,
   variant = 'bottomSheet',
   contentStyle,
@@ -29,6 +31,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   return (
     <Modal
       visible={visible}
+      onDismiss={onDismiss}
       transparent
       animationType={variant === 'bottomSheet' ? 'slide' : 'fade'}
       onRequestClose={onClose}

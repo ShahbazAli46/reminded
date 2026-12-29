@@ -36,6 +36,7 @@ import * as Crypto from 'expo-crypto';
 import * as ImagePicker from 'expo-image-picker';
 import { encodeReply, quoteMessage, type ReplyQuote } from '../utils/chatReply';
 import { Avatar } from '../components/common/Avatar';
+import { DateTimePickerModal } from '../components/common/DateTimePickerModal';
 import { ModalShell } from '../components/common/ModalShell';
 import { dueTimestamp, reminderCountdown, reminderDirection, reminderDueLabel } from '../utils/reminders';
 import { readableReminderOffset, uniqueReminderOffsets } from '../utils/intervalReminders';
@@ -75,6 +76,9 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
   } = useAppStore();
 
   const { colors, isDark } = useTheme();
+  const [editingSchedule, setEditingSchedule] = useState<{ id: string; date: Date } | null>(null);
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const pendingPicker = useRef(false);
   const [showSchedule, setShowSchedule] = useState(false);
   const [menu, setMenu] = useState<'actions' | 'snooze' | null>(null);
   const [navHeight, setNavHeight] = useState(56);
@@ -106,6 +110,9 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
 
   useEffect(() => {
     setDraftQuote(undefined);
+    setEditingSchedule(null);
+    pendingPicker.current = false;
+    setShowSchedule(false);
     setHighlightedId(null);
     return () => {
       if (jumpTimer.current) clearTimeout(jumpTimer.current);
@@ -475,6 +482,36 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
     month: 'short', day: 'numeric', ...(dueDate.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
   }) ?? reminderDueLabel(currentTask, now);
   const timeLabel = dueDate?.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const canReschedule = currentTask.status === 'Upcoming' && !personal && !!dueDate && !!authToken && !authToken.startsWith('dev_mock_');
+  const openPicker = () => {
+    pendingPicker.current = false;
+    if (canReschedule && dueDate) setEditingSchedule({ id: currentTask.id, date: dueDate });
+  };
+  const saveSchedule = async (_label: string, date: Date) => {
+    if (!canReschedule || savingSchedule || editingSchedule?.id !== currentTask.id) return;
+    if (editingSchedule.date.getTime() !== due) {
+      showAlert({ icon: 'time-outline', title: 'Schedule changed', message: 'Review the latest schedule before editing again.' });
+      return;
+    }
+    if (Math.floor(date.getTime() / 60000) === Math.floor(due / 60000)) return;
+    setSavingSchedule(true);
+    const isCurrent = () => useAppStore.getState().authToken === authToken;
+    try {
+      const result = await api.updateTaskFields(currentTask.id, { dueAt: date.toISOString() });
+      if (!result?.success) throw new Error('Update rejected');
+      if (!isCurrent()) return;
+      await useAppStore.getState().syncData();
+      const saved = useAppStore.getState().tasks.find(task => task.id === currentTask.id);
+      if (isCurrent() && saved && dueTimestamp(saved) !== date.getTime()) {
+        showAlert({ icon: 'time-outline', title: 'Schedule saved', message: 'Refresh your reminders to see the latest schedule.' });
+      }
+    } catch {
+      if (isCurrent()) showAlert({ icon: 'alert-circle-outline', title: 'Couldn’t confirm the change',
+        message: 'Check your connection and make sure this shared reminder is active and accepted. Refresh before trying again.' });
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
   const awaitingConfirmation = currentTask.status === 'Done, pending confirmation';
   const canAct = active || awaitingConfirmation;
   const snoozeOptions = [
@@ -762,7 +799,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
           </View>
         </View>
       </KeyboardAvoidingView>
-      <ModalShell visible={showSchedule} onClose={() => setShowSchedule(false)}>
+      <ModalShell onDismiss={() => { if (pendingPicker.current) openPicker(); }} visible={showSchedule} onClose={() => setShowSchedule(false)}>
         <Text accessibilityRole="header" style={[typography.h2, { color: colors.textPrimary }]}>Schedule details</Text>
         <ScrollView style={styles.scheduleDetails}>
           <Text style={[typography.bodyBold, { color: colors.textSecondary }]}>Date &amp; time</Text>
@@ -783,8 +820,22 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
             {uniqueReminderOffsets(currentTask.remindBefore || []).map(readableReminderOffset).join(', ') || 'None'}
           </Text>
         </ScrollView>
-        <Button title="Close" onPress={() => setShowSchedule(false)} />
+        {canReschedule && <>
+          <Text style={[styles.scheduleValue, { color: colors.textSecondary }]}>
+            Either of you can change the date and time. The other person will be notified.
+          </Text>
+          <Button title="Edit date and time" loading={savingSchedule} onPress={() => {
+            setShowSchedule(false);
+            if (Platform.OS === 'ios') pendingPicker.current = true;
+            else openPicker();
+          }} />
+        </>}
+        <Button title="Close" variant="text" onPress={() => setShowSchedule(false)} />
       </ModalShell>
+      {canReschedule && editingSchedule?.id === currentTask.id && (
+        <DateTimePickerModal visible initialDate={editingSchedule.date}
+          onClose={() => setEditingSchedule(null)} onApply={saveSchedule} />
+      )}
       <PhotoPickerModal
         visible={showAttachSheet}
         hasCustomPhoto={false}

@@ -4,19 +4,21 @@ import type { ReminderRequest } from '../store/useAppStore';
 import { reminderDirection } from './reminders';
 
 export const activityWindow = 30 * 86400000;
-export type TaskEvent = {
+type ScheduleChange = { previousDueAt?: string; newDueAt?: string };
+export type TaskEvent = ScheduleChange & {
   id: string;
   kind: 'created' | 'confirmation' | 'completed' | 'cancelled' | 'rescheduled' | 'reopened' | 'declined' | 'accepted';
   at: number;
 };
-export type ActivityItem = {
+export type ActivityItem = ScheduleChange & {
   id: string; kind: TaskEvent['kind'] | 'assigned' | 'request' | 'message' | 'voice';
   name: string; title: string; taskId?: string; requestId?: string;
   at: number; unread: boolean; count: number;
 };
 
 // Compare incoming sync data with the local state, which already includes our own edits.
-export function taskEvents(old: TaskItem | undefined, task: TaskItem, sequence: string, now = Date.now()) {
+export function taskEvents(old: TaskItem | undefined, task: TaskItem, sequence: string, now = Date.now(),
+  schedule?: { previousDueAt?: string; editedByMe: boolean }) {
   const events = (old?.activityHistory || []).filter(event => event.at >= now - activityWindow);
   const at = Date.parse(task.updatedAt || task.completedAt || task.createdAt || '') || now;
   if (at < now - activityWindow) return events;
@@ -29,7 +31,12 @@ export function taskEvents(old: TaskItem | undefined, task: TaskItem, sequence: 
     if (task.status === 'Declined' && task.isCreatedByMe) add('declined');
     if (old && task.status === 'Upcoming' && ['Completed', 'Cancelled', 'Done, pending confirmation'].includes(old.status)) add('reopened');
   }
-  if (old?.dueAt && task.dueAt && Date.parse(old.dueAt) !== Date.parse(task.dueAt)) add('rescheduled');
+  const previousDueAt = schedule?.previousDueAt ?? old?.dueAt;
+  if (!schedule?.editedByMe && previousDueAt && task.dueAt &&
+      Number.isFinite(Date.parse(previousDueAt)) && Number.isFinite(Date.parse(task.dueAt)) &&
+      Date.parse(previousDueAt) !== Date.parse(task.dueAt)) {
+    events.push({ id: 'rescheduled:' + sequence, kind: 'rescheduled', at, previousDueAt, newDueAt: task.dueAt });
+  }
   return events;
 }
 

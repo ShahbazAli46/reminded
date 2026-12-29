@@ -182,6 +182,14 @@ func (s *Service) sendToToken(ctx context.Context, token string, payload PushNot
 	if payload.DataOnly {
 		message := msg["message"].(map[string]any)
 		delete(message, "notification")
+		if payload.Data["action"] == "rescheduled" {
+			message["apns"] = map[string]any{
+				"payload": map[string]any{"aps": map[string]any{
+					"alert": map[string]string{"title": payload.Title, "body": payload.Body},
+					"sound": "default", "content-available": 1,
+				}},
+			}
+		}
 		// Expo SDK 50 Android reads custom application data from the JSON body.
 		data := make(map[string]string, len(payload.Data)+1)
 		for k, v := range payload.Data {
@@ -303,6 +311,24 @@ func (s *Service) NotifyTaskDeleted(ctx context.Context, receiverID int64, taskI
 			"backgroundSync": "1",
 			"eventId":        "delete:" + taskID,
 			"recipientId":    strconv.FormatInt(receiverID, 10),
+		},
+	})
+}
+
+// NotifyTaskRescheduled prompts the other participant to fetch the new shared schedule.
+func (s *Service) NotifyTaskRescheduled(ctx context.Context, receiverID int64, taskID string, actorID int64, previous, due time.Time) {
+	_ = s.SendToUser(ctx, receiverID, PushNotificationPayload{
+		Title:    "Reminder rescheduled",
+		DataOnly: true,
+		Body:     "The date or time of your shared reminder changed.",
+		Data: map[string]string{
+			"type": "task_update", "action": "rescheduled", "taskId": taskID,
+			"backgroundSync": "1", "displayTitle": "Reminder rescheduled",
+			"eventId":     "reschedule:" + taskID + ":" + strconv.FormatInt(time.Now().UnixNano(), 10),
+			"recipientId": strconv.FormatInt(receiverID, 10),
+			"displayBody": "The date or time of your shared reminder changed.",
+			"actorId":     fmt.Sprint(actorID), "previousDueAt": previous.UTC().Format(time.RFC3339Nano),
+			"dueAt": due.UTC().Format(time.RFC3339Nano),
 		},
 	})
 }

@@ -22,7 +22,7 @@ export function processChatNotification(event: { taskId: string; commentId: stri
 /** Socket, foreground push and headless delivery share one queue and event ledger. */
 export function processBackgroundPush(input: unknown): Promise<void> {
   const payload = backgroundPushPayload(input);
-  if (!payload || (Platform.OS !== 'android' && !(Platform.OS === 'ios' && payload.type === 'new_comment'))) return Promise.resolve();
+  if (!payload || (Platform.OS !== 'android' && !(Platform.OS === 'ios' && (payload.type === 'new_comment' || payload.action === 'rescheduled')))) return Promise.resolve();
   const next = work.catch(() => {}).then(async () => {
     if (!await useAppStore.getState().restoreBackgroundSession()) return;
     const store = useAppStore.getState();

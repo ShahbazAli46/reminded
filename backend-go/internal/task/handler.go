@@ -291,6 +291,27 @@ func (h *Handler) updateFields(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Shared participants may change the schedule. Content edits remain with the creator.
+	contentEdit := body.EncryptedPayload != nil || body.PayloadIV != nil || body.EncryptedTaskKeyForAssignee != nil || body.Priority != nil || body.RepeatPattern != nil
+	if contentEdit && t.CreatorID != user.UserID {
+		utils.WriteError(w, http.StatusForbidden, "Only the creator can edit reminder content", nil)
+		return
+	}
+	var dueAt time.Time
+	rescheduled := false
+	if body.DueAt != nil {
+		dueAt, err = time.Parse(time.RFC3339, *body.DueAt)
+		if err != nil || !dueAt.After(time.Now()) {
+			utils.WriteError(w, http.StatusBadRequest, "Choose a future date and time", nil)
+			return
+		}
+		if !canReschedule(t.Status) {
+			utils.WriteError(w, http.StatusConflict, "Only active accepted reminders can be rescheduled", nil)
+			return
+		}
+		rescheduled = !dueAt.Equal(t.DueAt)
+	}
+
 	sets := make([]string, 0)
 	args := make([]any, 0)
 	if body.EncryptedPayload != nil {
@@ -310,9 +331,9 @@ func (h *Handler) updateFields(w http.ResponseWriter, r *http.Request) {
 		args = append(args, *body.Priority)
 	}
 	if body.DueAt != nil {
-		if parsed, err := time.Parse(time.RFC3339, *body.DueAt); err == nil {
+		if rescheduled {
 			sets = append(sets, "due_at = ?")
-			args = append(args, parsed)
+			args = append(args, dueAt)
 		}
 	}
 	if body.RepeatPattern != nil {
@@ -321,11 +342,52 @@ func (h *Handler) updateFields(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(sets) > 0 {
-		args = append(args, taskID)
-		_, err = h.pool.ExecContext(r.Context(), `UPDATE tasks SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
-		if err != nil {
-			utils.WriteError(w, http.StatusInternalServerError, "Failed to update task", err.Error())
+		tx, txErr := h.pool.BeginTx(r.Context(), nil)
+		if txErr != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to update task", nil)
 			return
+		}
+		defer tx.Rollback()
+		// Lock and compare the version used to build this change so concurrent edits are retried.
+		var currentDue time.Time
+		var currentStatus string
+		err = tx.QueryRowContext(r.Context(), "SELECT due_at, status FROM tasks WHERE id = ? FOR UPDATE", taskID).Scan(&currentDue, &currentStatus)
+		if err != nil || !currentDue.Equal(t.DueAt) || currentStatus != t.Status {
+			utils.WriteError(w, http.StatusConflict, "Reminder changed. Refresh and try again", nil)
+			return
+		}
+		if rescheduled && (t.AssigneeID == nil || *t.AssigneeID != t.CreatorID) {
+			var accepted int
+			err = tx.QueryRowContext(r.Context(), `SELECT 1 FROM contacts_relations
+				WHERE sender_id = ? AND receiver_id = ? AND status = 'accepted' FOR UPDATE`, t.CreatorID, t.AssigneeID).Scan(&accepted)
+			if err != nil || accepted == 0 {
+				utils.WriteError(w, http.StatusForbidden, "Accept the reminder connection before rescheduling", nil)
+				return
+			}
+		}
+		args = append(args, taskID)
+		_, err = tx.ExecContext(r.Context(), "UPDATE tasks SET "+strings.Join(sets, ", ")+", updated_at = CURRENT_TIMESTAMP WHERE id = ?", args...)
+		if err == nil {
+			for _, recipient := range taskParticipants(t) {
+				err = publishTaskEdit(r.Context(), tx, recipient, taskID, user.UserID, t.DueAt, rescheduled)
+				if err != nil {
+					break
+				}
+			}
+		}
+		if err == nil {
+			err = tx.Commit()
+		}
+		if err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to update task", nil)
+			return
+		}
+		if rescheduled && h.fcmSvc != nil {
+			for _, recipient := range taskParticipants(t) {
+				if recipient != user.UserID {
+					go h.fcmSvc.NotifyTaskRescheduled(context.Background(), recipient, taskID, user.UserID, t.DueAt, dueAt)
+				}
+			}
 		}
 	}
 

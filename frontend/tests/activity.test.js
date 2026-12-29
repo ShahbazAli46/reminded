@@ -44,3 +44,13 @@ test('outgoing task creation appears as an activity item', () => {
   const outgoing = { ...task, isCreatedByMe: true, assigneeName: 'Ali', createdAt: date(-1000) };
   expect(taskEvents(undefined, outgoing, 't', now)).toEqual([{ id: 'created:t', kind: 'created', at: Date.parse(outgoing.createdAt) }]);
 });
+
+test('shared schedule history uses server dates, skips own edits and preserves earlier changes', () => {
+  const changed = { ...task, dueAt: date(300000) };
+  const schedule = { previousDueAt: date(120000), editedByMe: false };
+  changed.activityHistory = taskEvents(task, changed, '80', now, schedule);
+  expect(changed.activityHistory).toEqual([{ id: 'rescheduled:80', kind: 'rescheduled', at: Date.parse(task.createdAt),
+    previousDueAt: schedule.previousDueAt, newDueAt: changed.dueAt }]);
+  expect(taskEvents(changed, task, '81', now, { editedByMe: true })).toEqual(changed.activityHistory);
+  expect(taskEvents(task, changed, '82', now, { editedByMe: false, previousDueAt: changed.dueAt })).toEqual([]);
+});

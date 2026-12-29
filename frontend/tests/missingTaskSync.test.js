@@ -1,6 +1,7 @@
 import { beforeEach, expect, mock, test } from 'bun:test';
 
-let records, attempts, failure, changes;
+let records, attempts, failure, changes, alarms;
+mock.module('../src/services/chatAttachment', () => ({ clearChatAttachmentMemoryCache: () => {} }));
 mock.module('react-native', () => ({ Platform: { OS: 'android' } }));
 mock.module('expo-secure-store', () => ({ getItemAsync: async () => null }));
 mock.module('../src/services/localDatabase', () => ({ LocalDatabase: {
@@ -28,7 +29,7 @@ mock.module('../src/services/cryptoService', () => ({ CryptoService: {
 mock.module('../src/services/notificationService', () => ({
   formatLocalDueDate: () => '', NotificationService: {
     flushPendingAcks: async () => {}, reconcileScheduledReminders: async () => {},
-    cancelTaskReminders: async () => {}, scheduleTaskReminders: async () => {},
+    cancelTaskReminders: async () => {}, scheduleTaskReminders: async task => { alarms.push(task.dueAt); },
   },
 }));
 
@@ -40,7 +41,7 @@ const status = (id, value = 'completed') => ({
 const refresh = () => store.getState().syncData(true);
 
 beforeEach(async () => {
-  records = {}; attempts = []; changes = [];
+  records = {}; attempts = []; changes = []; alarms = [];
   failure = Object.assign(new Error('Task not found'), { status: 404 });
   await storage.activateUser(7);
   store.setState({ authToken: 'token', currentUser: { id: 7 }, syncError: null, tasks: [] });
@@ -98,3 +99,23 @@ test('other 404s still warn until a successful retry', async () => {
   expect(store.getState().syncError).toBeNull();
   expect(await storage.loadPendingMutations()).toEqual([]);
 });
+
+for (const creator of [7, 8]) {
+  test('schedule sync updates alarms and attributes only incoming edits for creator ' + creator, async () => {
+    const dates = [1, 2, 3].map(hours => new Date(Date.now() + hours * 3600000).toISOString());
+    const change = (index, actor) => ({ sequence: String(index + 1), entity: 'task', id: 'a', operation: 'upsert',
+      payload: { id: 'a', creator_id: creator, assignee_id: creator === 7 ? 8 : 7, status: 'upcoming',
+        read_state: 'opened', due_at: dates[index], previous_due_at: dates[index - 1], rescheduled_by: actor } });
+    for (const event of [change(0), change(1, 8), change(2, 7)]) {
+      changes = [event];
+      await refresh();
+      expect(store.getState().syncError).toBeNull();
+    }
+    expect(alarms).toEqual(dates);
+    const [task] = await storage.loadLocalTasks();
+    expect(task.dueAt).toBe(dates[2]);
+    expect(task.activityHistory.filter(item => item.kind === 'rescheduled')).toMatchObject([
+      { previousDueAt: dates[0], newDueAt: dates[1] },
+    ]);
+  });
+}
