@@ -1,15 +1,17 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  SafeAreaView,
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
-  Switch,
+  ActivityIndicator,
+  Linking,
   Modal,
   Platform,
+  SafeAreaView,
+  ScrollView,
   StatusBar,
+  StyleSheet,
+  Switch,
+  Text,
+  TouchableOpacity,
+  View,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
@@ -20,8 +22,87 @@ import { Avatar } from '../components/common/Avatar';
 import { TextInput } from '../components/common/TextInput';
 import { Button } from '../components/common/Button';
 import { PhotoPickerModal } from '../components/common/PhotoPickerModal';
+import { ModalShell } from '../components/common/ModalShell';
 import { BottomTabBar } from '../components/navigation/BottomTabBar';
+import { api } from '../services/apiClient';
+import { resolveAvatarUri } from '../utils/avatar';
 import { getInitials } from '../utils/initials';
+import type { ThemePreference } from '../services/storageService';
+
+const DEFAULT_ALERT_OPTIONS = ['5 min', '10 min', '15 min', '30 min', '1 hour'];
+const APPEARANCE_OPTIONS: { value: ThemePreference; label: string; description: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+  { value: 'system', label: 'System', description: 'Match your device appearance', icon: 'phone-portrait-outline' },
+  { value: 'light', label: 'Light', description: 'Always use light theme', icon: 'sunny-outline' },
+  { value: 'dark', label: 'Dark', description: 'Always use dark theme', icon: 'moon-outline' },
+];
+const SUPPORT_EMAIL = 'support@remindd.app';
+const PRIVACY_POLICY_URL = 'https://remindd.app/privacy';
+
+interface SettingRowProps {
+  icon: keyof typeof Ionicons.glyphMap;
+  label: string;
+  value?: string;
+  iconBg?: string;
+  iconColor?: string;
+  labelColor?: string;
+  showDivider?: boolean;
+  onPress?: () => void;
+  rightElement?: React.ReactNode;
+}
+
+const SettingRow: React.FC<SettingRowProps> = ({
+  icon,
+  label,
+  value,
+  iconBg,
+  iconColor,
+  labelColor,
+  showDivider = false,
+  onPress,
+  rightElement,
+}) => {
+  const { colors, fontFamily } = useTheme();
+  const content = (
+    <View
+      style={[
+        styles.settingRow,
+        showDivider && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.borderLight },
+      ]}
+    >
+      <View style={[styles.settingIconWrapper, { backgroundColor: iconBg || colors.primaryLight }]}>
+        <Ionicons name={icon} size={18} color={iconColor || colors.primary} />
+      </View>
+      <Text
+        style={[
+          styles.settingLabel,
+          { color: labelColor || colors.textPrimary, fontFamily: fontFamily.medium },
+        ]}
+        numberOfLines={1}
+      >
+        {label}
+      </Text>
+      {rightElement ? (
+        rightElement
+      ) : (
+        <View style={styles.rowRight}>
+          {value ? (
+            <Text style={[styles.rowValue, { color: colors.textSecondary, fontFamily: fontFamily.regular }]}>
+              {value}
+            </Text>
+          ) : null}
+          <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+        </View>
+      )}
+    </View>
+  );
+
+  if (!onPress) return content;
+  return (
+    <TouchableOpacity onPress={onPress} activeOpacity={0.7} accessibilityRole="button" accessibilityLabel={value ? `${label}, ${value}` : label}>
+      {content}
+    </TouchableOpacity>
+  );
+};
 
 export const ProfileScreen: React.FC = () => {
   const {
@@ -29,29 +110,50 @@ export const ProfileScreen: React.FC = () => {
     phoneNumber,
     profileName,
     profilePhoto,
-    setProfilePhoto,
+    uploadProfilePhoto,
+    removeProfilePhoto,
     saveProfile,
-    publicKeyFingerprint,
-    fetchIdentityFingerprint,
     notificationsEnabled,
     toggleNotifications,
+    themePreference,
+    setThemePreference,
+    defaultRemindBefore,
+    setDefaultRemindBefore,
     logout,
     deleteAccount,
     openBlockModal,
+    navigateTo,
   } = useAppStore();
 
-  const { colors } = useTheme();
+  const { colors, fontFamily, radius, shadows } = useTheme();
   const showAlert = useAppAlert();
 
   const [isEditingName, setIsEditingName] = useState(false);
   const [editedName, setEditedName] = useState(profileName);
+  const [nameError, setNameError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [showPhotoModal, setShowPhotoModal] = useState(false);
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [showAlertPicker, setShowAlertPicker] = useState(false);
+  const [showAppearancePicker, setShowAppearancePicker] = useState(false);
+  const [showHelpModal, setShowHelpModal] = useState(false);
 
   useEffect(() => {
-    fetchIdentityFingerprint();
     setEditedName(profileName);
   }, [profileName]);
+
+  const uploadSelectedAsset = async (uri: string, mimeType?: string | null) => {
+    setIsUploadingPhoto(true);
+    const result = await uploadProfilePhoto(uri, mimeType);
+    setIsUploadingPhoto(false);
+    if (!result.ok) {
+      showAlert({
+        icon: 'alert-circle-outline',
+        title: 'Photo upload failed',
+        message: result.error || 'Could not upload your profile photo. Please try again.',
+      });
+    }
+  };
 
   const handleTakePhoto = async () => {
     setShowPhotoModal(false);
@@ -65,8 +167,9 @@ export const ProfileScreen: React.FC = () => {
       aspect: [1, 1],
       quality: 0.8,
     });
-    if (!result.canceled && result.assets?.[0]?.uri) {
-      setProfilePhoto(result.assets[0].uri);
+    const asset = !result.canceled ? result.assets?.[0] : undefined;
+    if (asset?.uri) {
+      await uploadSelectedAsset(asset.uri, asset.mimeType);
     }
   };
 
@@ -83,22 +186,54 @@ export const ProfileScreen: React.FC = () => {
       aspect: [1, 1],
       quality: 0.8,
     });
-    if (!result.canceled && result.assets?.[0]?.uri) {
-      setProfilePhoto(result.assets[0].uri);
+    const asset = !result.canceled ? result.assets?.[0] : undefined;
+    if (asset?.uri) {
+      await uploadSelectedAsset(asset.uri, asset.mimeType);
     }
   };
 
-  const handleRemovePhoto = () => {
+  const handleRemovePhoto = async () => {
     setShowPhotoModal(false);
-    setProfilePhoto(null);
+    setIsUploadingPhoto(true);
+    const ok = await removeProfilePhoto();
+    setIsUploadingPhoto(false);
+    if (!ok) {
+      showAlert({
+        icon: 'alert-circle-outline',
+        title: 'Couldn’t remove photo',
+        message: 'Please check your connection and try again.',
+      });
+    }
   };
 
   const handleSaveName = async () => {
-    if (!editedName.trim()) return;
+    const trimmed = editedName.trim();
+    if (!trimmed) {
+      setNameError('Please enter your name.');
+      return;
+    }
+    setNameError('');
     setIsSaving(true);
-    await saveProfile(editedName.trim());
+    const ok = await saveProfile(trimmed);
     setIsSaving(false);
+    if (!ok) {
+      setNameError('Could not update your name. Please check your connection and try again.');
+      return;
+    }
     setIsEditingName(false);
+  };
+
+  const handleOpenExternal = async (url: string, fallbackTitle: string, fallbackMessage: string) => {
+    try {
+      const supported = await Linking.canOpenURL(url);
+      if (supported) {
+        await Linking.openURL(url);
+        return;
+      }
+    } catch {
+      // fall through to alert
+    }
+    showAlert({ icon: 'open-outline', title: fallbackTitle, message: fallbackMessage });
   };
 
   const handleLogoutPress = () => {
@@ -113,6 +248,22 @@ export const ProfileScreen: React.FC = () => {
     });
   };
 
+  const handleDeletePress = () => {
+    showAlert({
+      icon: 'trash-outline',
+      title: 'Delete account',
+      message: 'Are you sure you want to permanently delete your account? All your reminders, messages, and local data will be permanently removed and cannot be recovered.',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Delete account',
+      destructive: true,
+      onConfirm: () => {
+        deleteAccount().catch(() => {
+          showAlert({ icon: 'alert-circle-outline', title: 'Couldn’t delete account', message: 'Please try again.' });
+        });
+      },
+    });
+  };
+
   const rawPhone = currentUser?.phoneNumber || phoneNumber || '';
   const displayPhone = rawPhone
     ? (rawPhone.startsWith('+92') && rawPhone.length === 13
@@ -120,192 +271,205 @@ export const ProfileScreen: React.FC = () => {
         : rawPhone)
     : 'No phone connected';
   const displayName = currentUser?.name || profileName || 'User';
+  const resolvedPhoto = resolveAvatarUri(profilePhoto || currentUser?.avatarUrl || null, api.getBaseOrigin());
   const initials = getInitials(displayName);
+  const appearanceLabel = APPEARANCE_OPTIONS.find((opt) => opt.value === themePreference)?.label || 'System';
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.bgScreen }]}>
-      {/* 1. Top Header: Identical to Home & Requests ("Reminded" on left, Avatar "SA" on right) */}
       <View style={[styles.headerContainer, { backgroundColor: colors.bgScreen }]}>
-        <Text style={[styles.appTitle, { color: colors.primary }]}>Reminded</Text>
-
-        <View style={styles.avatarWrapper}>
-          <Avatar
-            initials={initials}
-            source={profilePhoto ? { uri: profilePhoto } : undefined}
-            size={36}
-          />
-        </View>
+        <Text accessibilityRole="header" style={[styles.heading, { color: colors.textPrimary }]}>
+          Profile
+        </Text>
       </View>
 
-      {/* 2. Scrollable Profile & Settings Content */}
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* Profile Hero Card */}
-        <View style={[styles.heroCard, { backgroundColor: colors.bgCard, borderColor: colors.borderDefault }]}>
-          <View style={styles.avatarContainer}>
+      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        {/* Identity Section */}
+        <View style={styles.identityBlock}>
+          <View style={styles.avatarWrap}>
             <Avatar
               initials={initials}
-              source={profilePhoto ? { uri: profilePhoto } : undefined}
-              size={88}
-              showCameraBadge
-              onPress={() => setShowPhotoModal(true)}
-              accessibilityLabel="Change profile photo"
+              source={resolvedPhoto ? { uri: resolvedPhoto } : undefined}
+              size={84}
+              showCameraBadge={!isUploadingPhoto}
+              onPress={isUploadingPhoto ? undefined : () => setShowPhotoModal(true)}
+              accessibilityLabel={isUploadingPhoto ? 'Uploading profile photo' : 'Change profile photo'}
             />
-          </View>
-
-          <View style={styles.userInfo}>
-            <View style={styles.nameRow}>
-              <Text style={[styles.userName, { color: colors.textPrimary }]}>{displayName}</Text>
-              <TouchableOpacity
-                onPress={() => {
-                  setEditedName(displayName);
-                  setIsEditingName(true);
-                }}
-                style={[styles.editPencilButton, { backgroundColor: colors.primaryLight }]}
-                accessibilityRole="button"
-                accessibilityLabel="Edit profile name"
-              >
-                <Ionicons name="pencil" size={15} color={colors.primary} />
-              </TouchableOpacity>
-            </View>
-
-            <View style={[styles.phoneBadge, { backgroundColor: colors.bgSubtle }]}>
-              <Ionicons name="lock-closed" size={12} color={colors.status.DonePending.text} />
-              <Text style={[styles.phoneText, { color: colors.textSecondary }]}>{displayPhone}</Text>
-              <View style={styles.verifiedDot} />
-              <Text style={styles.verifiedText}>Verified</Text>
-            </View>
-          </View>
-        </View>
-
-        {/* Security & End-to-End Encryption Card */}
-        <View style={[styles.sectionCard, { backgroundColor: colors.bgCard, borderColor: colors.borderDefault }]}>
-          <View style={styles.sectionHeader}>
-            <View style={[styles.shieldIconWrapper, { backgroundColor: colors.status.DonePending.bg }]}>
-              <Ionicons name="shield-checkmark" size={20} color={colors.status.DonePending.text} />
-            </View>
-            <View style={styles.sectionHeaderText}>
-              <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>End-to-End Encryption</Text>
-              <Text style={[styles.sectionSubtext, { color: colors.status.DonePending.text }]}>
-                Zero-Knowledge Privacy
-              </Text>
-            </View>
-          </View>
-
-          <View style={[styles.e2eeDetails, { backgroundColor: colors.bgCardSubtle }]}>
-            <View style={styles.keyRow}>
-              <Text style={[styles.keyLabel, { color: colors.textSecondary }]}>Identity Key Fingerprint</Text>
-              <View style={[styles.fingerprintBadge, { backgroundColor: colors.primaryLight }]}>
-                <Ionicons name="key" size={12} color={colors.primary} style={{ marginRight: 4 }} />
-                <Text style={[styles.fingerprintText, { color: colors.primary }]}>{publicKeyFingerprint}</Text>
+            {isUploadingPhoto ? (
+              <View style={styles.avatarLoadingOverlay}>
+                <ActivityIndicator size="small" color="#FFFFFF" />
               </View>
-            </View>
+            ) : null}
+          </View>
 
-            <Text style={[styles.securityNote, { color: colors.textMuted }]}>
-              🔒 All reminder titles, details, attachments, and messages are encrypted directly on your physical device. Nobody else can view your private data.
+          <View style={styles.nameRow}>
+            <Text style={[styles.userName, { color: colors.textPrimary, fontFamily: fontFamily.bold }]}>
+              {displayName}
             </Text>
+            <TouchableOpacity
+              onPress={() => {
+                setEditedName(displayName);
+                setNameError('');
+                setIsEditingName(true);
+              }}
+              style={[styles.editPencilButton, { backgroundColor: colors.primaryLight }]}
+              accessibilityRole="button"
+              accessibilityLabel="Edit profile name"
+            >
+              <Ionicons name="pencil" size={14} color={colors.primary} />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.phoneRow}>
+            <Text style={[styles.phoneText, { color: colors.textSecondary, fontFamily: fontFamily.regular }]}>
+              {displayPhone}
+            </Text>
+            {rawPhone ? (
+              <Ionicons
+                name="checkmark-circle"
+                size={15}
+                color={colors.status.DonePending.dot}
+                style={styles.verifiedIcon}
+              />
+            ) : null}
           </View>
         </View>
 
-        {/* Preferences & Notifications */}
-        <View style={[styles.sectionCard, { backgroundColor: colors.bgCard, borderColor: colors.borderDefault }]}>
-          <Text style={[styles.sectionGroupTitle, { color: colors.textSecondary }]}>Preferences</Text>
-
-          {/* Push Notifications Row */}
-          <View style={styles.settingRow}>
-            <View style={[styles.settingIconWrapper, { backgroundColor: colors.primaryLight }]}>
-              <Ionicons name="notifications" size={18} color={colors.primary} />
-            </View>
-            <View style={styles.settingTextContainer}>
-              <Text style={[styles.settingLabel, { color: colors.textPrimary }]}>Push Notifications</Text>
-              <Text style={[styles.settingDescription, { color: colors.textSecondary }]}>
-                Real-time alerts for incoming tasks & comments
-              </Text>
-            </View>
-            <Switch
-              value={notificationsEnabled}
-              onValueChange={toggleNotifications}
-              trackColor={{ false: '#E2E8F0', true: colors.primaryLight }}
-              thumbColor={notificationsEnabled ? colors.primary : '#FFFFFF'}
-            />
-          </View>
-
-          {/* Blocked Contacts */}
-          <TouchableOpacity
-            style={[styles.settingRow, styles.settingRowBorder, { borderTopColor: colors.borderLight }]}
-            onPress={openBlockModal}
-            activeOpacity={0.7}
-          >
-            <View style={[styles.settingIconWrapper, { backgroundColor: colors.priority.High.bg }]}>
-              <Ionicons name="hand-left" size={18} color={colors.priority.High.dot} />
-            </View>
-            <View style={styles.settingTextContainer}>
-              <Text style={[styles.settingLabel, { color: colors.textPrimary }]}>Blocked Contacts</Text>
-              <Text style={[styles.settingDescription, { color: colors.textSecondary }]}>
-                Manage blocked senders and spam prevention
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-          </TouchableOpacity>
-        </View>
-
-        {/* App Info (Clean version, no VPS/hosting mentions) */}
-        <View style={[styles.sectionCard, { backgroundColor: colors.bgCard, borderColor: colors.borderDefault }]}>
-          <Text style={[styles.sectionGroupTitle, { color: colors.textSecondary }]}>About</Text>
-
-          <View style={styles.infoRow}>
-            <Text style={[styles.infoLabel, { color: colors.textSecondary }]}>App Version</Text>
-            <Text style={[styles.infoValue, { color: colors.textPrimary }]}>1.0.0</Text>
-          </View>
-        </View>
-
-        {/* Logout Action */}
-        <TouchableOpacity
-          style={[styles.logoutButton, { backgroundColor: colors.otpError.bg, borderColor: colors.priority.High.border }]}
-          onPress={handleLogoutPress}
-          activeOpacity={0.8}
-          accessibilityRole="button"
-          accessibilityLabel="Log out"
+        {/* Preferences */}
+        <Text style={[styles.sectionGroupTitle, { color: colors.textSecondary, fontFamily: fontFamily.bold }]}>
+          Preferences
+        </Text>
+        <View
+          style={[
+            styles.sectionCard,
+            { backgroundColor: colors.bgCard, borderColor: colors.borderDefault, borderRadius: radius.lg },
+            shadows.card,
+          ]}
         >
-          <Ionicons name="log-out-outline" size={20} color={colors.textError} style={styles.logoutIcon} />
-          <Text style={[styles.logoutText, { color: colors.textError }]}>Log Out</Text>
-        </TouchableOpacity>
+          <SettingRow
+            icon="notifications-outline"
+            label="Notifications"
+            rightElement={
+              <Switch
+                value={notificationsEnabled}
+                onValueChange={toggleNotifications}
+                trackColor={{ false: colors.borderStrong, true: colors.primaryLight }}
+                thumbColor={notificationsEnabled ? colors.primary : colors.bgSurface}
+              />
+            }
+          />
+          <SettingRow
+            icon="alarm-outline"
+            label="Default reminder alert"
+            value={defaultRemindBefore}
+            showDivider
+            onPress={() => setShowAlertPicker(true)}
+          />
+          <SettingRow
+            icon="color-palette-outline"
+            label="Appearance"
+            value={appearanceLabel}
+            showDivider
+            onPress={() => setShowAppearancePicker(true)}
+          />
+        </View>
 
-        {/* Danger Zone: Delete Account */}
-        <View style={{ marginTop: 24, marginBottom: 16 }}>
-          <Text style={{ fontSize: 12, fontWeight: '700', color: colors.textError, textTransform: 'uppercase', letterSpacing: 0.6, marginBottom: 4 }}>
-            Danger Zone
-          </Text>
-          <TouchableOpacity
-            style={[styles.logoutButton, { backgroundColor: 'transparent', borderColor: colors.textError }]}
-            onPress={() => {
-              showAlert({
-                icon: 'trash-outline',
-                title: 'Delete account',
-                message: 'Are you sure you want to permanently delete your account? All your reminders, messages, and local data will be permanently removed and cannot be recovered.',
-                cancelLabel: 'Cancel',
-                confirmLabel: 'Delete account',
-                destructive: true,
-                onConfirm: () => {
-                  deleteAccount().catch(() => {
-                    showAlert({ icon: 'alert-circle-outline', title: 'Couldn’t delete account', message: 'Please try again.' });
-                  });
-                },
-              });
-            }}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel="Delete account"
-          >
-            <Ionicons name="trash-outline" size={20} color={colors.textError} style={styles.logoutIcon} />
-            <Text style={[styles.logoutText, { color: colors.textError }]}>Delete Account</Text>
-          </TouchableOpacity>
+        {/* Privacy & Security */}
+        <Text style={[styles.sectionGroupTitle, { color: colors.textSecondary, fontFamily: fontFamily.bold }]}>
+          Privacy &amp; security
+        </Text>
+        <View
+          style={[
+            styles.sectionCard,
+            { backgroundColor: colors.bgCard, borderColor: colors.borderDefault, borderRadius: radius.lg },
+            shadows.card,
+          ]}
+        >
+          <SettingRow
+            icon="lock-closed-outline"
+            label="End-to-end encryption"
+            iconBg={colors.status.DonePending.bg}
+            iconColor={colors.status.DonePending.text}
+            onPress={() => navigateTo('EncryptionDetails')}
+          />
+          <SettingRow
+            icon="ban-outline"
+            label="Blocked contacts"
+            iconBg={colors.priority.High.bg}
+            iconColor={colors.priority.High.dot}
+            showDivider
+            onPress={openBlockModal}
+          />
+        </View>
+
+        {/* Help & Information */}
+        <Text style={[styles.sectionGroupTitle, { color: colors.textSecondary, fontFamily: fontFamily.bold }]}>
+          Help &amp; information
+        </Text>
+        <View
+          style={[
+            styles.sectionCard,
+            { backgroundColor: colors.bgCard, borderColor: colors.borderDefault, borderRadius: radius.lg },
+            shadows.card,
+          ]}
+        >
+          <SettingRow
+            icon="chatbubble-outline"
+            label="Help & feedback"
+            onPress={() => setShowHelpModal(true)}
+          />
+          <SettingRow
+            icon="information-circle-outline"
+            label="About Remindd"
+            showDivider
+            onPress={() => navigateTo('About')}
+          />
+          <SettingRow
+            icon="document-text-outline"
+            label="Privacy policy"
+            showDivider
+            onPress={() =>
+              handleOpenExternal(
+                PRIVACY_POLICY_URL,
+                'Privacy policy',
+                `Visit ${PRIVACY_POLICY_URL} to view Remindd's privacy policy.`
+              )
+            }
+          />
+        </View>
+
+        {/* Account */}
+        <Text style={[styles.sectionGroupTitle, { color: colors.textSecondary, fontFamily: fontFamily.bold }]}>
+          Account
+        </Text>
+        <View
+          style={[
+            styles.sectionCard,
+            { backgroundColor: colors.bgCard, borderColor: colors.borderDefault, borderRadius: radius.lg },
+            shadows.card,
+          ]}
+        >
+          <SettingRow
+            icon="log-out-outline"
+            label="Log out"
+            iconBg={colors.bgSubtle}
+            iconColor={colors.textPrimary}
+            onPress={handleLogoutPress}
+            rightElement={<View />}
+          />
+          <SettingRow
+            icon="trash-outline"
+            label="Delete account"
+            iconBg={colors.otpError.bg}
+            iconColor={colors.textError}
+            labelColor={colors.textError}
+            showDivider
+            onPress={handleDeletePress}
+            rightElement={<View />}
+          />
         </View>
       </ScrollView>
 
-      {/* 3. Fixed Bottom Tab Bar */}
       <BottomTabBar />
 
       {/* Photo Picker Modal */}
@@ -315,7 +479,7 @@ export const ProfileScreen: React.FC = () => {
         onTakePhoto={handleTakePhoto}
         onChooseLibrary={handleChooseLibrary}
         onRemovePhoto={handleRemovePhoto}
-        hasCustomPhoto={Boolean(profilePhoto)}
+        hasCustomPhoto={Boolean(resolvedPhoto)}
       />
 
       {/* Edit Name Modal */}
@@ -323,20 +487,26 @@ export const ProfileScreen: React.FC = () => {
         visible={isEditingName}
         transparent
         animationType="fade"
-        onRequestClose={() => setIsEditingName(false)}
+        onRequestClose={() => !isSaving && setIsEditingName(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={[styles.editModalCard, { backgroundColor: colors.bgCard }]}>
-            <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>Edit Profile Name</Text>
-            <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
-              This is the display name your contacts see when you assign reminders.
+          <View style={[styles.editModalCard, { backgroundColor: colors.bgCard, borderRadius: radius.lg }, shadows.modal]}>
+            <Text style={[styles.modalTitle, { color: colors.textPrimary, fontFamily: fontFamily.bold }]}>
+              Edit profile name
+            </Text>
+            <Text style={[styles.modalSubtitle, { color: colors.textSecondary, fontFamily: fontFamily.regular }]}>
+              This is the display name your contacts see when you share reminders.
             </Text>
 
             <TextInput
-              label="Full Name"
+              label="Full name"
               value={editedName}
-              onChangeText={setEditedName}
+              onChangeText={(val) => {
+                setEditedName(val);
+                if (nameError) setNameError('');
+              }}
               placeholder="e.g. Shahbaz Ali"
+              error={nameError || undefined}
               autoFocus
             />
 
@@ -345,6 +515,7 @@ export const ProfileScreen: React.FC = () => {
                 title="Cancel"
                 variant="text"
                 onPress={() => setIsEditingName(false)}
+                disabled={isSaving}
                 style={{ flex: 1, marginRight: 8 }}
               />
               <Button
@@ -357,6 +528,126 @@ export const ProfileScreen: React.FC = () => {
           </View>
         </View>
       </Modal>
+
+      {/* Default Reminder Alert Picker */}
+      <ModalShell visible={showAlertPicker} onClose={() => setShowAlertPicker(false)}>
+        <Text style={[styles.sheetTitle, { color: colors.textPrimary, fontFamily: fontFamily.bold }]}>
+          Default reminder alert
+        </Text>
+        <Text style={[styles.sheetSubtitle, { color: colors.textSecondary, fontFamily: fontFamily.regular }]}>
+          Pre-selected early alert when creating a new reminder.
+        </Text>
+        {DEFAULT_ALERT_OPTIONS.map((option, index) => {
+          const selected = defaultRemindBefore === option;
+          return (
+            <TouchableOpacity
+              key={option}
+              activeOpacity={0.7}
+              onPress={() => {
+                setDefaultRemindBefore(option);
+                setShowAlertPicker(false);
+              }}
+              style={[
+                styles.pickerRow,
+                index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.borderLight },
+              ]}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
+            >
+              <Text
+                style={[
+                  styles.pickerLabel,
+                  {
+                    flex: 1,
+                    color: selected ? colors.primary : colors.textPrimary,
+                    fontFamily: selected ? fontFamily.bold : fontFamily.regular,
+                  },
+                ]}
+              >
+                {option} before
+              </Text>
+              {selected ? <Ionicons name="checkmark" size={20} color={colors.primary} /> : null}
+            </TouchableOpacity>
+          );
+        })}
+      </ModalShell>
+
+      {/* Appearance Picker */}
+      <ModalShell visible={showAppearancePicker} onClose={() => setShowAppearancePicker(false)}>
+        <Text style={[styles.sheetTitle, { color: colors.textPrimary, fontFamily: fontFamily.bold }]}>
+          Appearance
+        </Text>
+        <Text style={[styles.sheetSubtitle, { color: colors.textSecondary, fontFamily: fontFamily.regular }]}>
+          Choose how Remindd looks on this device.
+        </Text>
+        {APPEARANCE_OPTIONS.map((option, index) => {
+          const selected = themePreference === option.value;
+          return (
+            <TouchableOpacity
+              key={option.value}
+              activeOpacity={0.7}
+              onPress={() => {
+                setThemePreference(option.value);
+                setShowAppearancePicker(false);
+              }}
+              style={[
+                styles.pickerRow,
+                index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.borderLight },
+              ]}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
+            >
+              <View style={[styles.settingIconWrapper, { backgroundColor: selected ? colors.primaryLight : colors.bgSubtle }]}>
+                <Ionicons name={option.icon} size={18} color={selected ? colors.primary : colors.textSecondary} />
+              </View>
+              <View style={styles.pickerCopy}>
+                <Text
+                  style={[
+                    styles.pickerLabel,
+                    {
+                      color: selected ? colors.primary : colors.textPrimary,
+                      fontFamily: selected ? fontFamily.bold : fontFamily.medium,
+                    },
+                  ]}
+                >
+                  {option.label}
+                </Text>
+                <Text style={[styles.pickerDesc, { color: colors.textSecondary, fontFamily: fontFamily.regular }]}>
+                  {option.description}
+                </Text>
+              </View>
+              {selected ? <Ionicons name="checkmark" size={20} color={colors.primary} /> : null}
+            </TouchableOpacity>
+          );
+        })}
+      </ModalShell>
+
+      {/* Help & Feedback Sheet */}
+      <ModalShell visible={showHelpModal} onClose={() => setShowHelpModal(false)}>
+        <Text style={[styles.sheetTitle, { color: colors.textPrimary, fontFamily: fontFamily.bold }]}>
+          Help &amp; feedback
+        </Text>
+        <Text style={[styles.sheetSubtitle, { color: colors.textSecondary, fontFamily: fontFamily.regular }]}>
+          Found a bug or have an idea to make Remindd better? We’d love to hear from you.
+        </Text>
+        <Button
+          title={`Email ${SUPPORT_EMAIL}`}
+          onPress={() => {
+            setShowHelpModal(false);
+            handleOpenExternal(
+              `mailto:${SUPPORT_EMAIL}?subject=Remindd%20Feedback`,
+              'Email support',
+              `Send your feedback to ${SUPPORT_EMAIL}.`
+            );
+          }}
+        />
+        <Button
+          title="Close"
+          variant="text"
+          onPress={() => setShowHelpModal(false)}
+          style={{ marginTop: 8 }}
+        />
+      </ModalShell>
     </SafeAreaView>
   );
 };
@@ -373,159 +664,89 @@ const styles = StyleSheet.create({
     minHeight: 52,
     paddingHorizontal: 18,
     paddingTop: 10,
-    paddingBottom: 8,
+    paddingBottom: 6,
   },
-  appTitle: {
+  heading: {
     fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 24,
     lineHeight: 30,
     letterSpacing: -0.4,
   },
-  avatarWrapper: {
-    padding: 2,
-  },
   scrollContent: {
     paddingHorizontal: 16,
     paddingTop: 8,
-    paddingBottom: 30,
+    paddingBottom: 28,
   },
-  heroCard: {
-    borderRadius: 16,
-    padding: 20,
+  identityBlock: {
     alignItems: 'center',
-    marginBottom: 16,
-    borderWidth: 1,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 2,
+    paddingTop: 8,
+    paddingBottom: 20,
   },
-  avatarContainer: {
-    marginBottom: 12,
+  avatarWrap: {
+    position: 'relative',
+    width: 84,
+    height: 84,
   },
-  userInfo: {
+  avatarLoadingOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderRadius: 42,
+    backgroundColor: 'rgba(0,0,0,0.45)',
     alignItems: 'center',
-    width: '100%',
+    justifyContent: 'center',
   },
   nameRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 4,
+    marginTop: 12,
   },
   userName: {
     fontSize: 20,
-    fontWeight: '700',
+    lineHeight: 26,
+    letterSpacing: -0.3,
   },
   editPencilButton: {
     marginLeft: 8,
-    padding: 6,
-    borderRadius: 12,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  phoneBadge: {
+  phoneRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    borderRadius: 16,
     marginTop: 4,
   },
   phoneText: {
-    fontSize: 12,
-    fontWeight: '600',
-    marginLeft: 6,
+    fontSize: 13,
+    lineHeight: 18,
   },
-  verifiedDot: {
-    width: 4,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: '#10B981',
-    marginHorizontal: 6,
-  },
-  verifiedText: {
-    fontSize: 11,
-    color: '#10B981',
-    fontWeight: '600',
-  },
-  sectionCard: {
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 16,
-    borderWidth: 1,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 2,
+  verifiedIcon: {
+    marginLeft: 5,
   },
   sectionGroupTitle: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 11,
+    lineHeight: 15,
     textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    marginBottom: 12,
-  },
-  sectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  shieldIconWrapper: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 12,
-  },
-  sectionHeaderText: {
-    flex: 1,
-  },
-  sectionTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  sectionSubtext: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  e2eeDetails: {
-    borderRadius: 12,
-    padding: 12,
-  },
-  keyRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    letterSpacing: 0.6,
+    marginLeft: 4,
+    marginTop: 10,
     marginBottom: 8,
   },
-  keyLabel: {
-    fontSize: 12,
-  },
-  fingerprintBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  fingerprintText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  securityNote: {
-    fontSize: 12,
-    lineHeight: 17,
+  sectionCard: {
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    marginBottom: 8,
   },
   settingRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 8,
-  },
-  settingRowBorder: {
-    borderTopWidth: 1,
-    marginTop: 8,
-    paddingTop: 12,
+    minHeight: 56,
+    paddingVertical: 10,
   },
   settingIconWrapper: {
     width: 36,
@@ -535,45 +756,20 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginRight: 12,
   },
-  settingTextContainer: {
+  settingLabel: {
     flex: 1,
+    fontSize: 14,
+    lineHeight: 20,
     marginRight: 8,
   },
-  settingLabel: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  settingDescription: {
-    fontSize: 12,
-    marginTop: 2,
-  },
-  infoRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingVertical: 4,
-  },
-  infoLabel: {
-    fontSize: 13,
-  },
-  infoValue: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  logoutButton: {
+  rowRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    paddingVertical: 14,
-    borderRadius: 14,
-    marginTop: 4,
+    gap: 6,
   },
-  logoutIcon: {
-    marginRight: 8,
-  },
-  logoutText: {
-    fontSize: 14,
-    fontWeight: '700',
+  rowValue: {
+    fontSize: 13,
+    lineHeight: 18,
   },
   modalOverlay: {
     flex: 1,
@@ -584,27 +780,50 @@ const styles = StyleSheet.create({
   },
   editModalCard: {
     width: '100%',
-    borderRadius: 16,
     padding: 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.2,
-    shadowRadius: 20,
-    elevation: 10,
   },
   modalTitle: {
     fontSize: 18,
-    fontWeight: '700',
+    lineHeight: 24,
     marginBottom: 4,
   },
   modalSubtitle: {
     fontSize: 13,
-    marginBottom: 16,
     lineHeight: 18,
+    marginBottom: 16,
   },
   modalButtonRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     marginTop: 16,
+  },
+  sheetTitle: {
+    fontSize: 18,
+    lineHeight: 24,
+    marginBottom: 4,
+  },
+  sheetSubtitle: {
+    fontSize: 13,
+    lineHeight: 19,
+    marginBottom: 14,
+  },
+  pickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 52,
+    paddingVertical: 10,
+  },
+  pickerCopy: {
+    flex: 1,
+    marginRight: 8,
+  },
+  pickerLabel: {
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  pickerDesc: {
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 1,
   },
 });

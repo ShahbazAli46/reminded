@@ -5,12 +5,13 @@ import { ChatMessage } from '../components/chat/ChatBubble';
 import { TaskStatus } from '../components/common/StatusBadge';
 import { api } from '../services/apiClient';
 import { CryptoService } from '../services/cryptoService';
-import { StorageService } from '../services/storageService';
+import { StorageService, type ThemePreference } from '../services/storageService';
 import { NotificationService } from '../services/notificationService';
 import { Platform } from 'react-native';
 import { syncUserData, flushPendingMutations } from '../services/syncService';
 import { clearTaskPhotoMemoryCache } from '../services/encryptedMediaService';
 import { clearChatAttachmentMemoryCache } from '../services/chatAttachment';
+import { MAX_AVATAR_BYTES, normalizeAvatarMimeType } from '../utils/avatar';
 import type { ReminderFilter, ReminderSegment } from '../utils/reminders';
 
 export type AppScreen =
@@ -25,6 +26,7 @@ export type AppScreen =
   | 'WebInvite'
   | 'Profile'
   | 'About'
+  | 'EncryptionDetails'
   | 'Activity'
   | 'Requests';
 
@@ -94,9 +96,15 @@ interface AppState {
   profilePhoto: string | null;
   publicKeyFingerprint: string;
   notificationsEnabled: boolean;
+  themePreference: ThemePreference;
+  defaultRemindBefore: string;
   fcmToken: string | null;
   setProfileName: (name: string) => void;
   setProfilePhoto: (photo: string | null) => void;
+  uploadProfilePhoto: (localUri: string, mimeType?: string | null) => Promise<{ ok: boolean; error?: string }>;
+  removeProfilePhoto: () => Promise<boolean>;
+  setThemePreference: (pref: ThemePreference) => void;
+  setDefaultRemindBefore: (value: string) => void;
   saveProfile: (name: string) => Promise<boolean>;
   toggleNotifications: () => void;
   registerPushToken: () => Promise<void>;
@@ -364,8 +372,109 @@ export const useAppStore = create<AppState>((set, get) => ({
   profilePhoto: null,
   publicKeyFingerprint: 'e4a8 •••• 9f2b',
   notificationsEnabled: true,
+  themePreference: 'system',
+  defaultRemindBefore: '15 min',
   setProfileName: (name) => set({ profileName: name }),
-  setProfilePhoto: (photo) => set({ profilePhoto: photo }),
+  setProfilePhoto: (photo) => {
+    const currentUser = get().currentUser;
+    const updatedUser = currentUser ? { ...currentUser, avatarUrl: photo } : null;
+    set({
+      profilePhoto: photo,
+      ...(updatedUser ? { currentUser: updatedUser } : {}),
+    });
+    StorageService.saveSession({
+      profilePhoto: photo,
+      ...(updatedUser ? { currentUser: updatedUser } : {}),
+    });
+  },
+  uploadProfilePhoto: async (localUri, mimeType) => {
+    const { authToken, currentUser, phoneNumber } = get();
+    if (!authToken || authToken.startsWith('dev_mock_')) {
+      get().setProfilePhoto(localUri);
+      return { ok: true };
+    }
+
+    try {
+      const fileResponse = await fetch(localUri);
+      const blob = await fileResponse.blob();
+      if (!blob || blob.size <= 0) {
+        return { ok: false, error: 'Could not read the selected image.' };
+      }
+      if (blob.size > MAX_AVATAR_BYTES) {
+        return { ok: false, error: 'Profile photo must be 5 MB or smaller.' };
+      }
+
+      const contentType = normalizeAvatarMimeType(mimeType || blob.type, localUri);
+      const presignRes = await api.createAvatarUploadUrl(blob.size, contentType);
+      const uploadData = presignRes?.data;
+      if (!presignRes?.success || !uploadData?.uploadUrl || !uploadData?.avatarUrl) {
+        return { ok: false, error: presignRes?.error || 'Could not start photo upload.' };
+      }
+
+      const uploadContentType = uploadData.headers?.['Content-Type'] || contentType;
+      await api.uploadAvatarToPresignedUrl(uploadData.uploadUrl, blob, uploadContentType);
+
+      const profileRes = await api.updateProfile({
+        avatarUrl: uploadData.avatarUrl,
+        avatarUploadProof: uploadData.uploadProof,
+      });
+      if (!profileRes?.success) {
+        return { ok: false, error: profileRes?.error || 'Could not save profile photo.' };
+      }
+
+      const savedUrl: string = profileRes.data?.avatarUrl || uploadData.avatarUrl;
+      const updatedUser = currentUser
+        ? { ...currentUser, avatarUrl: savedUrl, phoneNumber: currentUser.phoneNumber || phoneNumber }
+        : profileRes.data || null;
+
+      set({
+        profilePhoto: savedUrl,
+        ...(updatedUser ? { currentUser: updatedUser } : {}),
+      });
+      StorageService.saveSession({
+        profilePhoto: savedUrl,
+        ...(updatedUser ? { currentUser: updatedUser } : {}),
+      });
+      return { ok: true };
+    } catch (err: any) {
+      const msg = err?.response?.data?.error || 'Could not upload profile photo. Please try again.';
+      return { ok: false, error: msg };
+    }
+  },
+  removeProfilePhoto: async () => {
+    const { authToken, currentUser, phoneNumber } = get();
+    if (!authToken || authToken.startsWith('dev_mock_')) {
+      get().setProfilePhoto(null);
+      return true;
+    }
+
+    try {
+      const res = await api.deleteAvatar();
+      if (!res?.success) return false;
+      const updatedUser = currentUser
+        ? { ...currentUser, avatarUrl: null, phoneNumber: currentUser.phoneNumber || phoneNumber }
+        : res.data || null;
+      set({
+        profilePhoto: null,
+        ...(updatedUser ? { currentUser: updatedUser } : {}),
+      });
+      StorageService.saveSession({
+        profilePhoto: null,
+        ...(updatedUser ? { currentUser: updatedUser } : {}),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  setThemePreference: (themePreference) => {
+    set({ themePreference });
+    StorageService.saveSession({ themePreference });
+  },
+  setDefaultRemindBefore: (defaultRemindBefore) => {
+    set({ defaultRemindBefore });
+    StorageService.saveSession({ defaultRemindBefore });
+  },
 
   fcmToken: null,
 
@@ -388,10 +497,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!next) {
       NotificationService.cancelAllNotifications();
     } else {
-      // User explicitly turned on notifications: force sync token to server
+      // Restore push sync AND reschedule alarms for upcoming tasks.
       NotificationService.registerForPushNotifications({ forceSync: true }).then((token) => {
         if (token) set({ fcmToken: token });
       }).catch(() => {});
+      NotificationService.reconcileScheduledReminders(get().tasks).catch(() => {});
     }
   },
 
@@ -454,11 +564,16 @@ export const useAppStore = create<AppState>((set, get) => ({
             : state.currentScreen,
           phoneNumber: session.phoneNumber || state.phoneNumber,
           profileName: session.profileName || state.profileName,
+          profilePhoto: session.profilePhoto !== undefined
+            ? session.profilePhoto
+            : session.currentUser?.avatarUrl ?? state.profilePhoto,
+          themePreference: session.themePreference || state.themePreference,
+          defaultRemindBefore: session.defaultRemindBefore || state.defaultRemindBefore,
           currentUser: session.currentUser || (session.phoneNumber ? {
             id: 1,
             phoneNumber: session.phoneNumber,
             name: session.profileName || state.profileName,
-            avatarUrl: null,
+            avatarUrl: session.profilePhoto ?? null,
             publicKey: 'identity_key',
           } : state.currentUser),
           notificationsEnabled: notifEnabled,
@@ -521,9 +636,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   saveProfile: async (name: string) => {
-    const { phoneNumber, currentUser, profilePhoto } = get();
-    const updatedUser = currentUser
-      ? { ...currentUser, name, phoneNumber: currentUser.phoneNumber || phoneNumber }
+    const {
+      phoneNumber,
+      profileName: previousName,
+      currentUser: previousUser,
+      profilePhoto,
+    } = get();
+    const updatedUser = previousUser
+      ? { ...previousUser, name, phoneNumber: previousUser.phoneNumber || phoneNumber }
       : {
           id: 1,
           phoneNumber: phoneNumber,
@@ -532,23 +652,31 @@ export const useAppStore = create<AppState>((set, get) => ({
           publicKey: 'identity_key',
         };
 
-    set({
-      profileName: name,
-      currentUser: updatedUser,
-      isLoadingAuth: true,
-    });
-    StorageService.saveSession({
-      profileName: name,
-      currentUser: updatedUser,
-      phoneNumber,
-    });
+    set({ isLoadingAuth: true });
     try {
       const res = await api.updateProfile({ name });
-      set({ isLoadingAuth: false });
-      return Boolean(res?.success);
-    } catch {
-      set({ isLoadingAuth: false });
+      if (!res?.success) {
+        set({ isLoadingAuth: false });
+        return false;
+      }
+      set({
+        profileName: name,
+        currentUser: updatedUser,
+        isLoadingAuth: false,
+      });
+      StorageService.saveSession({
+        profileName: name,
+        currentUser: updatedUser,
+        phoneNumber,
+      });
       return true;
+    } catch {
+      set({
+        profileName: previousName,
+        currentUser: previousUser,
+        isLoadingAuth: false,
+      });
+      return false;
     }
   },
 

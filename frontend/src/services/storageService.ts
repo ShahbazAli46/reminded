@@ -14,12 +14,17 @@ const LOCAL_TASKS_STORAGE_KEY = 'remindd_local_tasks_db_v1';
 const SCHEDULED_REMINDERS_KEY = 'remindd_scheduled_reminders_v1';
 const PENDING_ACKS_STORAGE_KEY = 'remindd_pending_acks_v1';
 
+export type ThemePreference = 'system' | 'light' | 'dark';
+
 export interface StoredSession {
   authToken: string | null;
   phoneNumber: string;
   profileName: string;
+  profilePhoto?: string | null;
   currentUser: any | null;
   notificationsEnabled: boolean;
+  themePreference?: ThemePreference;
+  defaultRemindBefore?: string;
   fcmToken?: string | null;
   lastSyncedFcmToken?: string | null;
 }
@@ -314,7 +319,11 @@ export const StorageService = {
             const next = { ...current, ...change.task,
               ...(pendingStatus && current ? { status: current.status, completedAt: current.completedAt } : {}),
             };
-            next.activityHistory = taskEvents(current, next, change.sequence);
+            // A local snooze can differ from the last shared schedule.
+            next.activityHistory = taskEvents(current, next, change.sequence, Date.now(), {
+              previousDueAt: change.raw?.previous_due_at ?? syncState.rawTasks[change.id]?.due_at,
+              editedByMe: Number(change.raw?.rescheduled_by) === userId,
+            });
             tasks.set(change.id, next);
             if (change.raw) syncState.rawTasks[change.id] = change.raw;
           }
@@ -380,11 +389,20 @@ export const StorageService = {
         authToken: session.authToken !== undefined ? session.authToken : existing?.authToken || null,
         phoneNumber: session.phoneNumber !== undefined ? session.phoneNumber : existing?.phoneNumber || '',
         profileName: session.profileName !== undefined ? session.profileName : existing?.profileName || '',
+        profilePhoto: session.profilePhoto !== undefined ? session.profilePhoto : existing?.profilePhoto ?? null,
         currentUser: session.currentUser !== undefined ? session.currentUser : existing?.currentUser || null,
         notificationsEnabled:
           session.notificationsEnabled !== undefined
             ? session.notificationsEnabled
             : existing?.notificationsEnabled ?? true,
+        themePreference:
+          session.themePreference !== undefined
+            ? session.themePreference
+            : existing?.themePreference || 'system',
+        defaultRemindBefore:
+          session.defaultRemindBefore !== undefined
+            ? session.defaultRemindBefore
+            : existing?.defaultRemindBefore || '15 min',
         fcmToken: session.fcmToken !== undefined ? session.fcmToken : existing?.fcmToken || null,
         lastSyncedFcmToken:
           session.lastSyncedFcmToken !== undefined
@@ -570,6 +588,10 @@ export const StorageService = {
       delete reminders[taskId];
       return { values: { [key]: JSON.stringify(reminders) }, result: ids };
     });
+  },
+
+  async clearAllScheduledReminders(): Promise<void> {
+    await LocalDatabase.setItem(scoped(SCHEDULED_REMINDERS_KEY), JSON.stringify({}));
   },
 
   // ==========================================

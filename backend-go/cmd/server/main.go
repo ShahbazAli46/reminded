@@ -83,7 +83,8 @@ func main() {
 		})
 	})
 
-	auth.RegisterRoutes(mux, pool, cfg, waSvc)
+	r2Svc := media.NewR2Service(cfg.R2)
+	auth.RegisterRoutes(mux, pool, cfg, waSvc, r2Svc)
 	whatsapp.RegisterRoutes(mux, cfg, waSvc)
 	contact.RegisterRoutes(mux, pool, cfg)
 	appcontrol.RegisterRoutes(mux, pool, cfg)

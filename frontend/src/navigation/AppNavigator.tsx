@@ -21,6 +21,7 @@ import { CreateTaskScreen } from '../screens/CreateTaskScreen';
 import { WebInvitePage } from '../screens/WebInvitePage';
 import { ProfileScreen } from '../screens/ProfileScreen';
 import { AboutScreen } from '../screens/AboutScreen';
+import { EncryptionDetailsScreen } from '../screens/EncryptionDetailsScreen';
 import { RequestsScreen } from '../screens/RequestsScreen';
 import { ActivityScreen } from '../screens/ActivityScreen';
 import { IncomingRequestModal } from '../screens/IncomingRequestModal';
@@ -29,7 +30,7 @@ import { ImageViewerModal } from '../screens/ImageViewerModal';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
-const PUSHED_SCREENS = new Set<AppScreen>(['CreateTask', 'TaskDetail']);
+const PUSHED_SCREENS = new Set<AppScreen>(['CreateTask', 'TaskDetail', 'About', 'EncryptionDetails']);
 
 export const AppNavigator: React.FC = () => {
   const activity = useActivityFeed();
@@ -84,7 +85,7 @@ export const AppNavigator: React.FC = () => {
         handleDismissPushed();
         return true;
       }
-      if (currentScreen === 'Requests' || currentScreen === 'Activity' || currentScreen === 'Profile' || currentScreen === 'About' || currentScreen === 'WebInvite') {
+      if (currentScreen === 'Requests' || currentScreen === 'Activity' || currentScreen === 'Profile' || currentScreen === 'WebInvite') {
         navigateTo('TaskList');
         return true;
       }
@@ -168,8 +169,6 @@ export const AppNavigator: React.FC = () => {
         return <ActivityScreen />;
       case 'Profile':
         return <ProfileScreen />;
-      case 'About':
-        return <AboutScreen />;
       case 'WebInvite':
         return <WebInvitePage />;
       default:
@@ -183,6 +182,10 @@ export const AppNavigator: React.FC = () => {
         return <CreateTaskScreen onBack={() => handleDismissPushed('TaskList')} />;
       case 'TaskDetail':
         return <TaskDetailScreen onBack={() => handleDismissPushed()} />;
+      case 'About':
+        return <AboutScreen onBack={() => handleDismissPushed('Profile')} />;
+      case 'EncryptionDetails':
+        return <EncryptionDetailsScreen onBack={() => handleDismissPushed('Profile')} />;
       default:
         return null;
     }

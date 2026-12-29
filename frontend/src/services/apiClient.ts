@@ -113,6 +113,10 @@ class ApiClient {
     return this.client.defaults.baseURL || DEFAULT_API_URL;
   }
 
+  getBaseOrigin(): string {
+    return this.getBaseUrl().replace(/\/api\/?$/, '').replace(/\/+$/, '');
+  }
+
   setBaseUrl(url: string) {
     if (!IS_DEV && !url.startsWith('https://')) {
       throw new Error('API base URL must use https:// in production builds');
@@ -150,8 +154,30 @@ class ApiClient {
   }
 
   // Auth: Update Profile
-  async updateProfile(params: { name?: string; avatarUrl?: string }) {
+  async updateProfile(params: { name?: string; avatarUrl?: string; avatarUploadProof?: string }) {
     const response = await this.client.post('/v1/auth/profile', params);
+    return response.data;
+  }
+
+  // Auth: Profile Avatar Upload & Removal
+  async createAvatarUploadUrl(size: number, contentType: string) {
+    const response = await this.client.post('/v1/auth/avatar/upload-url', { size, contentType });
+    return response.data;
+  }
+
+  async uploadAvatarToPresignedUrl(uploadUrl: string, body: Blob, contentType: string) {
+    const response = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': contentType },
+      body,
+    });
+    if (!response.ok) {
+      throw new Error(`Avatar upload failed (${response.status})`);
+    }
+  }
+
+  async deleteAvatar() {
+    const response = await this.client.delete('/v1/auth/avatar');
     return response.data;
   }
 
@@ -336,6 +362,17 @@ class ApiClient {
   // Contacts: Respond (Accept / Decline / Block / Mute)
   async respondContactRequest(senderId: number, action: 'accept' | 'decline' | 'block' | 'mute') {
     const response = await this.client.post('/v1/contacts/respond', { senderId, action });
+    return response.data;
+  }
+
+  // Contacts: Blocked Users List & Unblock
+  async getBlockedContacts() {
+    const response = await this.client.get('/v1/contacts/blocked');
+    return response.data;
+  }
+
+  async unblockContact(targetUserId: number) {
+    const response = await this.client.post('/v1/contacts/unblock', { targetUserId });
     return response.data;
   }
 

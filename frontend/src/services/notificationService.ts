@@ -661,6 +661,7 @@ export const NotificationService = {
     try {
       await Notifications.cancelAllScheduledNotificationsAsync();
       await Notifications.dismissAllNotificationsAsync();
+      await StorageService.clearAllScheduledReminders();
     } catch (err) {
       console.warn('[NotificationService] Error cancelling notifications:', err);
     }

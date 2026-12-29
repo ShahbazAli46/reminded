@@ -16,6 +16,8 @@ import { useTheme } from '../theme/useTheme';
 import { Avatar } from '../components/common/Avatar';
 import { PriorityTag } from '../components/common/PriorityTag';
 import { BottomTabBar } from '../components/navigation/BottomTabBar';
+import { api } from '../services/apiClient';
+import { resolveAvatarUri } from '../utils/avatar';
 import { getInitials } from '../utils/initials';
 
 export const RequestsScreen: React.FC = () => {
@@ -86,7 +88,10 @@ export const RequestsScreen: React.FC = () => {
         >
           <Avatar
             initials={initials}
-            source={profilePhoto ? { uri: profilePhoto } : undefined}
+            source={(() => {
+              const uri = resolveAvatarUri(profilePhoto, api.getBaseOrigin());
+              return uri ? { uri } : undefined;
+            })()}
             size={36}
           />
         </TouchableOpacity>

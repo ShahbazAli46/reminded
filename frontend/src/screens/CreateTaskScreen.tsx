@@ -66,6 +66,7 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
     profileName,
     currentUser,
     selectedContact,
+    defaultRemindBefore,
     addTask,
     navigateTo,
     setSelectedContact,
@@ -75,7 +76,9 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
   const [title, setTitle] = useState('');
   const [details, setDetails] = useState('');
   const [priority, setPriority] = useState<PriorityLevel>('Medium');
-  const [selectedRemindBefore, setSelectedRemindBefore] = useState<string[]>(['15 min', '5 min']);
+  const [selectedRemindBefore, setSelectedRemindBefore] = useState<string[]>(
+    defaultRemindBefore ? [defaultRemindBefore] : ['15 min']
+  );
   const [reminderMode, setReminderMode] = useState<'quick' | 'interval'>('quick');
   const [intervalDraft, setIntervalDraft] = useState<IntervalReminderDraft | null>(null);
   const [showContactSheet, setShowContactSheet] = useState(false);
@@ -543,7 +546,7 @@ export const CreateTaskScreen: React.FC<CreateTaskScreenProps> = ({ onBack }) =>
           {reminderMode === 'interval' ? <IntervalReminderEditor due={scheduledDate} onChange={setIntervalDraft} /> : <>
           <Text style={[styles.scheduleHelp, { color: colors.textSecondary }]}>A reminder at the due time is included. Add early alerts:</Text>
           <View style={styles.chipGroupRow}>
-            {['15 min', '10 min', '5 min'].map((option) => {
+            {['1 hour', '30 min', '15 min', '10 min', '5 min'].map((option) => {
               const isSelected = selectedRemindBefore.includes(option);
               return (
                 <TouchableOpacity
@@ -962,6 +965,7 @@ const styles = StyleSheet.create({
   },
   chipGroupRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     marginVertical: spacing.xs,
   },
   remindChip: {
@@ -971,6 +975,7 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
     borderRadius: radius.pill,
     marginRight: spacing.sm,
+    marginBottom: spacing.sm,
   },
   remindChipCheck: {
     marginRight: 4,

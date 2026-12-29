@@ -28,10 +28,11 @@ export const ProfileSetupScreen: React.FC = () => {
   const { colors } = useTheme();
   const showAlert = useAppAlert();
   const styles = createStyles(colors);
-  const { profileName, profilePhoto, setProfilePhoto, saveProfile, isLoadingAuth, navigateTo } =
+  const { profileName, profilePhoto, setProfilePhoto, uploadProfilePhoto, saveProfile, isLoadingAuth, navigateTo } =
     useAppStore();
   const [name, setName] = useState(profileName || 'Shahbaz Ali');
   const [photoUri, setPhotoUri] = useState<string | null>(profilePhoto || null);
+  const [photoMimeType, setPhotoMimeType] = useState<string | null>(null);
   const [errorText, setErrorText] = useState('');
   const [showPhotoModal, setShowPhotoModal] = useState(false);
 
@@ -52,6 +53,7 @@ export const ProfileSetupScreen: React.FC = () => {
     });
     if (!result.canceled && result.assets?.[0]?.uri) {
       setPhotoUri(result.assets[0].uri);
+      setPhotoMimeType(result.assets[0].mimeType || null);
     }
   };
 
@@ -69,11 +71,13 @@ export const ProfileSetupScreen: React.FC = () => {
     });
     if (!result.canceled && result.assets?.[0]?.uri) {
       setPhotoUri(result.assets[0].uri);
+      setPhotoMimeType(result.assets[0].mimeType || null);
     }
   };
 
   const handleRemovePhoto = () => {
     setPhotoUri(null);
+    setPhotoMimeType(null);
   };
 
   const handleContinue = async () => {
@@ -84,6 +88,9 @@ export const ProfileSetupScreen: React.FC = () => {
     setErrorText('');
     setProfilePhoto(photoUri);
     await saveProfile(trimmedName);
+    if (photoUri) {
+      await uploadProfilePhoto(photoUri, photoMimeType);
+    }
     navigateTo('TaskList');
   };
 

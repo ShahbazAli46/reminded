@@ -13,7 +13,6 @@ export const BottomTabBar: React.FC = () => {
     { screen: 'TaskList', label: 'Reminders', icon: 'notifications-outline' },
     { screen: 'Activity', label: 'Activity', icon: 'time-outline' },
     { screen: 'Profile', label: 'Profile', icon: 'person-outline' },
-    { screen: 'About', label: 'About', icon: 'information-circle-outline' },
   ];
 
   return (

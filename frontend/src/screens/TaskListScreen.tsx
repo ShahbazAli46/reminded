@@ -10,6 +10,8 @@ import { calendarTaskGroups, localDateKey } from '../utils/calendar';
 import { PersonFilterSheet } from '../components/tasks/PersonFilterSheet';
 import { Avatar } from '../components/common/Avatar';
 import { BottomTabBar } from '../components/navigation/BottomTabBar';
+import { api } from '../services/apiClient';
+import { resolveAvatarUri } from '../utils/avatar';
 import { getInitials } from '../utils/initials';
 import { dueTimestamp, REMINDER_SEGMENTS, REMINDER_GROUPS, reminderGroup, reminderPerson, tasksForSegment } from '../utils/reminders';
 
@@ -106,7 +108,14 @@ export const TaskListScreen: React.FC = () => {
             <Ionicons name="search-outline" size={24} color={colors.textPrimary} />
           </TouchableOpacity>
           <TouchableOpacity onPress={() => navigateTo('Profile')} style={styles.profileButton} accessibilityRole="button" accessibilityLabel="Open profile and settings">
-            <Avatar initials={getInitials(currentUser?.name || profileName || 'Me')} source={profilePhoto ? { uri: profilePhoto } : currentUser?.avatarUrl ? { uri: currentUser.avatarUrl } : undefined} size={34} />
+            <Avatar
+              initials={getInitials(currentUser?.name || profileName || 'Me')}
+              source={(() => {
+                const uri = resolveAvatarUri(profilePhoto || currentUser?.avatarUrl, api.getBaseOrigin());
+                return uri ? { uri } : undefined;
+              })()}
+              size={34}
+            />
           </TouchableOpacity>
         </View>
       </View>

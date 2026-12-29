@@ -132,3 +132,65 @@ func (s *R2Service) Delete(ctx context.Context, objectID string) error {
 	})
 	return err
 }
+
+func (s *R2Service) CreatePresignedAvatarUpload(ctx context.Context, contentType string) (*PresignedUpload, error) {
+	client, err := s.client()
+	if err != nil {
+		return nil, err
+	}
+
+	objectID := uuid.NewString()
+	objectKey := "avatars/" + objectID
+	presigner := s3.NewPresignClient(client)
+	res, err := presigner.PresignPutObject(ctx, &s3.PutObjectInput{
+		Bucket:      aws.String(s.cfg.Bucket),
+		Key:         aws.String(objectKey),
+		ContentType: aws.String(contentType),
+	}, s3.WithPresignExpires(presignedURLTTL))
+	if err != nil {
+		return nil, err
+	}
+
+	return &PresignedUpload{
+		ObjectID:  objectID,
+		ObjectKey: objectKey,
+		UploadURL: res.URL,
+		ExpiresIn: int(presignedURLTTL.Seconds()),
+		Headers:   map[string]string{"Content-Type": contentType},
+	}, nil
+}
+
+func (s *R2Service) CreatePresignedAvatarDownload(ctx context.Context, objectID string) (*PresignedDownload, error) {
+	client, err := s.client()
+	if err != nil {
+		return nil, err
+	}
+
+	objectKey := "avatars/" + objectID
+	presigner := s3.NewPresignClient(client)
+	res, err := presigner.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.cfg.Bucket),
+		Key:    aws.String(objectKey),
+	}, s3.WithPresignExpires(presignedURLTTL))
+	if err != nil {
+		return nil, err
+	}
+
+	return &PresignedDownload{
+		ObjectKey:   objectKey,
+		DownloadURL: res.URL,
+		ExpiresIn:   int(presignedURLTTL.Seconds()),
+	}, nil
+}
+
+func (s *R2Service) DeleteAvatar(ctx context.Context, objectID string) error {
+	client, err := s.client()
+	if err != nil {
+		return err
+	}
+	_, err = client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String(s.cfg.Bucket),
+		Key:    aws.String("avatars/" + objectID),
+	})
+	return err
+}

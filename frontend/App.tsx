@@ -27,7 +27,8 @@ import { IncomingTaskToast } from './src/components/common/IncomingTaskToast';
 
 export default function App() {
   const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  const themePreference = useAppStore((state) => state.themePreference);
+  const isDark = themePreference === 'system' ? colorScheme === 'dark' : themePreference === 'dark';
 
   React.useEffect(() => {
     let disposed = false;
