@@ -10,13 +10,14 @@ import { DEFAULT_API_URL } from '../../services/apiClient';
 
 interface AudioPlayerProps {
   audioUrl: string;
+  embedded?: boolean;
   voiceTaskId?: string;
   accountId?: number | null;
   durationText?: string;
   color?: string; // Optional custom tint color for the waveform/icons
 }
 
-export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, voiceTaskId, accountId = null, durationText, color }) => {
+export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, voiceTaskId, accountId = null, durationText, color, embedded = false }) => {
   const { colors } = useTheme();
   const [isPlaying, setIsPlaying] = useState(false);
   const [position, setPosition] = useState(0);
@@ -138,7 +139,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, voiceTaskId,
   const bars = getVoiceBars(audioUrl);
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.bgSearch }]}>
+    <View style={[styles.container, embedded ? { padding: 0 } : { backgroundColor: colors.bgSearch }]}>
       <TouchableOpacity
         style={[styles.playButton, { backgroundColor: activeColor }]}
         onPress={handlePlayPause}
@@ -171,7 +172,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUrl, voiceTaskId,
           disabled={loading || changingSpeed}
           hitSlop={{ top: 8, bottom: 8, left: 3, right: 6 }}
           onPress={cycleSpeed}
-          style={[styles.speedButton, { backgroundColor: colors.primaryLight }]}
+          style={[styles.speedButton, { backgroundColor: embedded ? colors.bgCardSubtle : colors.primaryLight }]}
         >
           <Text style={[typography.subtextBold, { color: colors.primaryDark }]}>{speed}×</Text>
         </TouchableOpacity>

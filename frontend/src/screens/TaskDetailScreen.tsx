@@ -9,7 +9,6 @@ import {
   Text,
   StyleSheet,
   FlatList,
-  Image,
   TouchableOpacity,
   TextInput,
   KeyboardAvoidingView,
@@ -50,8 +49,6 @@ import { processChatNotification } from '../services/backgroundNotifications';
 import { CryptoService } from '../services/cryptoService';
 import { VoiceComposer, VoiceClip } from '../components/chat/VoiceComposer';
 import { uploadAndCacheVoiceReply } from '../services/voiceReply';
-const wavesLight = require('../../assets/chat/waves-light.png');
-const wavesDark = require('../../assets/chat/waves-dark.png');
 import { StorageService } from '../services/storageService';
 import { NotificationService } from '../services/notificationService';
 
@@ -75,7 +72,7 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
     navigateTo,
   } = useAppStore();
 
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
   const [editingSchedule, setEditingSchedule] = useState<{ id: string; date: Date } | null>(null);
   const [savingSchedule, setSavingSchedule] = useState(false);
   const pendingPicker = useRef(false);
@@ -687,13 +684,6 @@ export const TaskDetailScreen: React.FC<TaskDetailScreenProps> = ({ onBack }) =>
 
         {/* Chat / Detail List */}
         <View style={styles.chatArea}>
-          <View pointerEvents="none" style={StyleSheet.absoluteFill} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-            <Image
-              source={isDark ? wavesDark : wavesLight}
-              resizeMode="repeat"
-              style={styles.waveBg}
-            />
-          </View>
           <FlatList
           ref={flatListRef}
           style={styles.flatList}
@@ -903,12 +893,11 @@ const styles = StyleSheet.create({
   menuItem: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.md, minHeight: 48 },
   menuText: { flex: 1, ...typography.bodyBold },
   menuDivider: { height: StyleSheet.hairlineWidth, marginHorizontal: spacing.lg },
-  chatArea: { flex: 1, position: 'relative' },
-  waveBg: { width: '100%', height: '100%' },
+  chatArea: { flex: 1 },
   flatList: { flex: 1 },
   listContent: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxl },
   headerBlock: { marginBottom: spacing.md, marginTop: spacing.lg, gap: spacing.md },
-  cardBlock: { borderRadius: radius.lg, padding: spacing.lg, borderWidth: 1, ...shadows.card },
+  cardBlock: { borderRadius: radius.lg, padding: spacing.lg, borderWidth: 1 },
   taskTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 16, lineHeight: 23, letterSpacing: -0.25 },
   noteText: { ...typography.subtext, lineHeight: 20, marginTop: spacing.xs },
   metadata: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: spacing.md, paddingTop: spacing.md, borderTopWidth: StyleSheet.hairlineWidth },

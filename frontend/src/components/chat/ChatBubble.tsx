@@ -8,7 +8,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../../theme/useTheme';
-import { colors, typography, radius, spacing, fontFamily } from '../../theme/tokens';
+import { typography, radius, spacing, fontFamily } from '../../theme/tokens';
 import { AudioPlayer } from '../common/AudioPlayer';
 import { Avatar } from '../common/Avatar';
 import { SwipeReply } from './SwipeReply';
@@ -46,7 +46,10 @@ interface ChatBubbleProps {
 }
 
 export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId, accountId = null, onReply, onQuotePress, onOpenImage, quoteAuthor, highlighted }) => {
-  const { colors: themeColors, isDark } = useTheme();
+  const { colors, isDark } = useTheme();
+  const accent = colors.primary;
+  const meta = colors.textSecondary;
+  const sentBackground = accent + (isDark ? '24' : '16');
   const highlightOpacity = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     if (!highlighted) return;
@@ -65,7 +68,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId, account
       style={[
         styles.highlightOverlay,
         {
-          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(13, 148, 136, 0.14)',
+          backgroundColor: accent + '22',
           opacity: highlightOpacity,
         },
       ]}
@@ -73,18 +76,18 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId, account
   );
   const quote = message.replyTo && <TouchableOpacity disabled={!onQuotePress} onPress={() => onQuotePress?.(message.replyTo!.id)}
     accessibilityRole={onQuotePress ? 'button' : undefined} accessibilityLabel={`Quoted message from ${quoteAuthor || 'Contact'}. ${message.replyTo.preview}`}
-    style={[styles.quote, { borderLeftColor: themeColors.primary, backgroundColor: themeColors.bgSubtle }]}>
-    <Text numberOfLines={1} style={[styles.quoteAuthor, { color: themeColors.primary }]}>{quoteAuthor || 'Contact'}</Text>
-    <Text numberOfLines={2} style={[styles.quotePreview, { color: themeColors.textSecondary }]}>{message.replyTo.preview}</Text>
+    style={[styles.quote, { borderLeftColor: accent, backgroundColor: colors.bgCardSubtle }]}>
+    <Text numberOfLines={1} style={[styles.quoteAuthor, { color: accent }]}>{quoteAuthor || 'Contact'}</Text>
+    <Text numberOfLines={2} style={[styles.quotePreview, { color: meta }]}>{message.replyTo.preview}</Text>
   </TouchableOpacity>;
   const replyButton = !!onReply && <TouchableOpacity onPress={() => onReply(message)} accessibilityRole="button"
     accessibilityLabel="Reply to message" hitSlop={8} style={styles.replyButton}>
-    <Ionicons name="arrow-undo-outline" size={14} color={themeColors.textMuted} />
+    <Ionicons name="arrow-undo-outline" size={14} color={meta} />
   </TouchableOpacity>;
   if (message.type === 'system') {
     return (
       <View style={styles.systemContainer}>
-        <Text style={styles.systemText}>{message.content}</Text>
+        <Text style={[styles.systemText, { color: meta }]}>{message.content}</Text>
       </View>
     );
   }
@@ -100,8 +103,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId, account
           <View
             style={[
               styles.sentBubble,
-              isFailed ? styles.failedBubble : null,
-              isSending ? styles.sendingBubble : null,
+              { backgroundColor: isFailed ? colors.bgCard : isSending ? colors.bgSubtle : sentBackground },
             ]}
           >
           {quote}
@@ -110,12 +112,14 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId, account
           ) : (
             <>
               {message.type === 'text' && (
-                <Text style={styles.sentText}>{message.content}</Text>
+                <Text style={[styles.messageText, { color: colors.textPrimary }]}>{message.content}</Text>
               )}
 
               {message.type === 'voice' && (
                 <View style={{ marginVertical: spacing.xs, width: 220 }}>
-                  <AudioPlayer 
+                  <AudioPlayer
+                    embedded
+                    color={accent}
                     audioUrl={message.content || ''} 
                     durationText={message.voiceDuration || 'Voice Note'} 
                     voiceTaskId={taskId}
@@ -131,8 +135,8 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId, account
                   accessibilityRole="button"
                   accessibilityLabel="View image"
                 >
-                  <View style={styles.imagePlaceholder}>
-                    <Ionicons name="image-outline" size={32} color={colors.textMuted} />
+                  <View style={[styles.imagePlaceholder, { backgroundColor: colors.borderDefault }]}>
+                    <Ionicons name="image-outline" size={32} color={meta} />
                   </View>
                 </TouchableOpacity>
               )}
@@ -154,21 +158,21 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId, account
                   color={colors.textError}
                   style={styles.failedIcon}
                 />
-                <Text style={styles.failedText}>Not sent · tap to retry</Text>
+                <Text style={[styles.failedText, { color: colors.textError }]}>Not sent · tap to retry</Text>
               </TouchableOpacity>
             ) : isSending ? (
               <View style={styles.timeCheckRow}>
                 <Ionicons
                   name="time-outline"
                   size={12}
-                  color={colors.textMuted}
+                  color={meta}
                   style={styles.sendingIcon}
                 />
-                <Text style={styles.statusText}>Sending...</Text>
+                <Text style={[styles.statusText, { color: meta }]}>Sending...</Text>
               </View>
             ) : (
               <View style={styles.timeCheckRow}>
-                <Text style={styles.statusText}>{message.timestamp}</Text>
+                <Text style={[styles.statusText, { color: meta }]}>{message.timestamp}</Text>
                 <Ionicons
                   accessibilityLabel={message.status === 'read' ? 'Read' : message.status === 'delivered' ? 'Delivered' : 'Sent'}
                   name={
@@ -177,7 +181,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId, account
                       : 'checkmark'
                   }
                   size={12}
-                  color={colors.primary}
+                  color={message.status === 'read' ? accent : meta}
                   style={styles.checkIcon}
                 />
               </View>
@@ -196,19 +200,21 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId, account
       <SwipeReply onReply={onReply ? () => onReply(message) : undefined}><View style={styles.receivedWrapper}>
         <Avatar initials={message.senderInitials} size={32} />
         <View style={styles.receivedContentWrapper}>
-          <View style={styles.receivedBubble}>
+          <View style={[styles.receivedBubble, { backgroundColor: colors.bgCard, borderColor: colors.borderDefault }]}>
           {quote}
           {message.attachment ? (
             <ChatAttachmentView account={accountId} taskId={taskId} meta={message.attachment} onOpenImage={onOpenImage} />
           ) : (
             <>
               {message.type === 'text' && (
-                <Text style={styles.receivedText}>{message.content}</Text>
+                <Text style={[styles.messageText, { color: colors.textPrimary }]}>{message.content}</Text>
               )}
 
               {message.type === 'voice' && (
                 <View style={{ marginVertical: spacing.xs, width: 220 }}>
-                  <AudioPlayer 
+                  <AudioPlayer
+                    embedded
+                    color={accent}
                     audioUrl={message.content || ''} 
                     durationText={message.voiceDuration || 'Voice Note'} 
                     voiceTaskId={taskId}
@@ -224,15 +230,15 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, taskId, account
                   accessibilityRole="button"
                   accessibilityLabel="View image"
                 >
-                  <View style={styles.imagePlaceholder}>
-                    <Ionicons name="image-outline" size={32} color={colors.textMuted} />
+                  <View style={[styles.imagePlaceholder, { backgroundColor: colors.borderDefault }]}>
+                    <Ionicons name="image-outline" size={32} color={meta} />
                   </View>
                 </TouchableOpacity>
               )}
             </>
           )}
         </View>
-        <View style={styles.receivedFooter}><Text style={styles.receivedTimestamp}>{message.timestamp}</Text>{replyButton}</View>
+        <View style={styles.receivedFooter}><Text style={[styles.receivedTimestamp, { color: meta }]}>{message.timestamp}</Text>{replyButton}</View>
       </View>
     </View></SwipeReply>
     </View>
@@ -263,7 +269,6 @@ const styles = StyleSheet.create({
   },
   systemText: {
     ...typography.subtext,
-    color: colors.textMuted,
     textAlign: 'center',
   },
   sentWrapper: {
@@ -271,29 +276,16 @@ const styles = StyleSheet.create({
     marginVertical: spacing.xs,
   },
   sentBubble: {
-    backgroundColor: colors.primaryLight,
-    borderRadius: radius.lg,
+    borderRadius: 14,
     borderBottomRightRadius: 4,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
     maxWidth: '80%',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(15, 118, 110, 0.12)',
-    elevation: 1,
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
   },
-  sendingBubble: {
-    backgroundColor: colors.bgSubtle,
-  },
-  failedBubble: {
-    backgroundColor: '#FEE2E2',
-  },
-  sentText: {
-    ...typography.body,
-    color: colors.textPrimary,
+  messageText: {
+    fontFamily: fontFamily.medium,
+    fontSize: 16,
+    lineHeight: 23,
   },
   receivedWrapper: {
     flexDirection: 'row',
@@ -305,26 +297,14 @@ const styles = StyleSheet.create({
     maxWidth: '80%',
   },
   receivedBubble: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: radius.lg,
-    borderBottomLeftRadius: 4,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(15, 23, 42, 0.06)',
-    elevation: 1,
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
-  },
-  receivedText: {
-    ...typography.body,
-    color: colors.textPrimary,
+    borderRadius: 14,
+    borderBottomLeftRadius: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
   },
   receivedTimestamp: {
     ...typography.caption,
-    color: colors.textMuted,
     marginTop: 4,
   },
   statusFooter: {
@@ -339,7 +319,6 @@ const styles = StyleSheet.create({
   },
   statusText: {
     ...typography.caption,
-    color: colors.textMuted,
   },
   checkIcon: {
     marginLeft: 4,
@@ -356,42 +335,12 @@ const styles = StyleSheet.create({
   },
   failedText: {
     ...typography.caption,
-    color: colors.textError,
     fontFamily: fontFamily.semiBold,
-  },
-  voiceRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    width: 180,
-  },
-  playButton: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: spacing.sm,
-  },
-  playIcon: {
-    marginLeft: 2,
-  },
-  waveformBar: {
-    flex: 1,
-    height: 16,
-    backgroundColor: colors.borderDefault,
-    borderRadius: 4,
-    marginRight: spacing.sm,
-  },
-  voiceDuration: {
-    ...typography.caption,
-    color: colors.textSecondary,
   },
   imagePlaceholder: {
     width: 180,
     height: 140,
     borderRadius: radius.md,
-    backgroundColor: colors.borderDefault,
     alignItems: 'center',
     justifyContent: 'center',
   },
