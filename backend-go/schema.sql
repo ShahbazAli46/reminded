@@ -108,12 +108,16 @@ CREATE TABLE IF NOT EXISTS `users` (
 CREATE TABLE IF NOT EXISTS `otps` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `phone_number` VARCHAR(20) CHARACTER SET ascii COLLATE ascii_general_ci NOT NULL,
-  `otp_code` VARCHAR(10) NOT NULL,
+  `otp_code` VARCHAR(128) NOT NULL,
+  `session_id` VARCHAR(64) DEFAULT NULL,
+  `idempotency_key` VARCHAR(128) DEFAULT NULL,
   `expires_at` DATETIME NOT NULL,
   `verified` TINYINT(1) DEFAULT 0,
   `attempts` INT DEFAULT 0,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX `idx_otp_phone` (`phone_number`),
+  INDEX `idx_otp_session` (`session_id`),
+  INDEX `idx_otp_idempotency` (`phone_number`, `idempotency_key`),
   INDEX `idx_otp_expires_at` (`expires_at`),
   INDEX `idx_otp_created_at` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -218,7 +222,7 @@ CREATE TABLE IF NOT EXISTS `contacts_relations` (
 CREATE EVENT IF NOT EXISTS `purge_expired_otps`
 ON SCHEDULE EVERY 1 HOUR
 DO
-  DELETE FROM `otps` WHERE `expires_at` < NOW();
+  DELETE FROM `otps` WHERE `created_at` < NOW() - INTERVAL 24 HOUR;
 
 
 

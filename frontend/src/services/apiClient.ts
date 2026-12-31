@@ -133,8 +133,12 @@ class ApiClient {
   }
 
   // Auth: Send OTP
-  async sendOtp(phoneNumber: string) {
-    const response = await this.client.post('/v1/auth/send-otp', { phoneNumber });
+  async sendOtp(phoneNumber: string, idempotencyKey?: string) {
+    const response = await this.client.post(
+      '/v1/auth/send-otp',
+      { phoneNumber },
+      idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : undefined
+    );
     return response.data;
   }
 
@@ -142,6 +146,7 @@ class ApiClient {
   async verifyOtp(params: {
     phoneNumber: string;
     otpCode: string;
+    otpSessionId?: string;
     publicKey: string;
     platform?: 'ios' | 'android' | 'web';
     fcmToken?: string;

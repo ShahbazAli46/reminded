@@ -82,6 +82,7 @@ interface AppState {
   setPhoneError: (err: string) => void;
 
   otpCode: string;
+  otpSessionId: string | null;
   otpError: boolean;
   resendCountdown: number;
   setOtpCode: (code: string) => void;
@@ -237,6 +238,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setPhoneError: (err) => set({ phoneError: err }),
 
   otpCode: '',
+  otpSessionId: null,
   otpError: false,
   resendCountdown: 300,
   setOtpCode: (code) => set({ otpCode: code, otpError: false }),
@@ -249,27 +251,41 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   sendOtp: async (phone: string) => {
     const formatted = phone.startsWith('+') ? phone : `+92${phone.replace(/^0/, '')}`;
+    const idempotencyKey = `otp:${formatted}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
     set({ phoneNumber: formatted, isLoadingAuth: true, phoneError: '' });
     StorageService.saveSession({ phoneNumber: formatted });
     try {
-      const res = await api.sendOtp(formatted);
+      const res = await api.sendOtp(formatted, idempotencyKey);
+      const sessionId = res?.data?.otpSessionId || null;
       if (res?.success) {
-        set({ phoneNumber: formatted, isLoadingAuth: false });
+        set({
+          phoneNumber: formatted,
+          otpSessionId: sessionId,
+          isLoadingAuth: false,
+        });
         return true;
       } else {
-        set({ phoneNumber: formatted, isLoadingAuth: false });
+        set({
+          phoneNumber: formatted,
+          ...(sessionId ? { otpSessionId: sessionId } : {}),
+          isLoadingAuth: false,
+        });
         return true;
       }
     } catch (err: any) {
-      // Local dev sandbox fallback: preserve entered phone number and proceed
-      set({ phoneNumber: formatted, isLoadingAuth: false });
+      const retrySessionId = err?.response?.data?.data?.otpSessionId;
+      set({
+        phoneNumber: formatted,
+        ...(retrySessionId ? { otpSessionId: retrySessionId } : {}),
+        isLoadingAuth: false,
+      });
       return true;
     }
   },
 
   verifyOtp: async (code: string) => {
     set({ isLoadingAuth: true, otpError: false });
-    const { phoneNumber } = get();
+    const { phoneNumber, otpSessionId } = get();
     try {
       // 1. Get or generate on-device Curve25519 E2EE Keypair
       const keypair = await CryptoService.getOrCreateIdentityKeypair();
@@ -278,6 +294,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const res = await api.verifyOtp({
         phoneNumber,
         otpCode: code,
+        ...(otpSessionId ? { otpSessionId } : {}),
         publicKey: keypair.publicKey,
         platform,
       });
@@ -292,6 +309,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const userWithPhone = { ...user, phoneNumber: user.phoneNumber || phoneNumber };
         set({
           authToken: token,
+          otpSessionId: null,
           tasks, chatMessages, pendingRequests,
           currentUser: userWithPhone,
           profileName: user.name || '',

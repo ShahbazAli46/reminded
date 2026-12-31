@@ -70,5 +70,55 @@ func InitSchema(pool *sql.DB, schemaPath string) error {
 	if _, err := pool.Exec(`ALTER TABLE tasks MODIFY COLUMN status ENUM('upcoming', 'pending', 'done_pending_confirmation', 'completed', 'cancelled', 'declined') NOT NULL DEFAULT 'upcoming'`); err != nil {
 		return fmt.Errorf("migrate task status enum: %w", err)
 	}
+	// Widen otp_code for HMAC-SHA256 hashes and add session/idempotency columns on existing DBs.
+	if _, err := pool.Exec(`ALTER TABLE otps MODIFY COLUMN otp_code VARCHAR(128) NOT NULL`); err != nil {
+		return fmt.Errorf("migrate otps.otp_code width: %w", err)
+	}
+	if err := ensureColumn(pool, "otps", "session_id", "VARCHAR(64) DEFAULT NULL"); err != nil {
+		return err
+	}
+	if err := ensureColumn(pool, "otps", "idempotency_key", "VARCHAR(128) DEFAULT NULL"); err != nil {
+		return err
+	}
+	if err := ensureIndex(pool, "otps", "idx_otp_session", "(`session_id`)"); err != nil {
+		return err
+	}
+	if err := ensureIndex(pool, "otps", "idx_otp_idempotency", "(`phone_number`, `idempotency_key`)"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func ensureColumn(pool *sql.DB, table, column, definition string) error {
+	var count int
+	if err := pool.QueryRow(
+		`SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
+		table, column,
+	).Scan(&count); err != nil {
+		return fmt.Errorf("check column %s.%s: %w", table, column, err)
+	}
+	if count > 0 {
+		return nil
+	}
+	if _, err := pool.Exec(fmt.Sprintf("ALTER TABLE `%s` ADD COLUMN `%s` %s", table, column, definition)); err != nil {
+		return fmt.Errorf("add column %s.%s: %w", table, column, err)
+	}
+	return nil
+}
+
+func ensureIndex(pool *sql.DB, table, indexName, columnsSQL string) error {
+	var count int
+	if err := pool.QueryRow(
+		`SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?`,
+		table, indexName,
+	).Scan(&count); err != nil {
+		return fmt.Errorf("check index %s.%s: %w", table, indexName, err)
+	}
+	if count > 0 {
+		return nil
+	}
+	if _, err := pool.Exec(fmt.Sprintf("ALTER TABLE `%s` ADD INDEX `%s` %s", table, indexName, columnsSQL)); err != nil {
+		return fmt.Errorf("add index %s.%s: %w", table, indexName, err)
+	}
 	return nil
 }

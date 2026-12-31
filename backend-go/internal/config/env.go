@@ -55,6 +55,8 @@ type Config struct {
 	AndroidBackgroundPushEnabled bool
 	Firebase                     FirebaseConfig
 	WhatsApp                     WhatsAppConfig
+	OTPMaxPerPhoneDaily          int
+	OTPGlobalHourlyLimit         int
 }
 
 func Load() (*Config, error) {
@@ -120,6 +122,8 @@ func Load() (*Config, error) {
 			OTPTemplateLang:  getEnv("WHATSAPP_OTP_TEMPLATE_LANG", "en_US"),
 			IncludeOTPButton: getEnv("WHATSAPP_OTP_TEMPLATE_HAS_BUTTON", "true") != "false",
 		},
+		OTPMaxPerPhoneDaily:  getEnvInt("OTP_MAX_PER_PHONE_DAILY", 5),
+		OTPGlobalHourlyLimit: getEnvInt("OTP_GLOBAL_HOURLY_LIMIT", 100),
 	}, nil
 }
 

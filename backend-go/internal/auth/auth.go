@@ -1,7 +1,10 @@
 package auth
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"reminder-backend-go/internal/config"
 	"reminder-backend-go/internal/media"
 	"reminder-backend-go/internal/middleware"
@@ -27,15 +31,17 @@ type User struct {
 }
 
 type sendOtpRequest struct {
-	PhoneNumber string `json:"phoneNumber"`
+	PhoneNumber    string `json:"phoneNumber"`
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
 }
 
 type verifyOtpRequest struct {
-	PhoneNumber string `json:"phoneNumber"`
-	OtpCode     string `json:"otpCode"`
-	PublicKey   string `json:"publicKey"`
-	FCMToken    string `json:"fcmToken"`
-	Platform    string `json:"platform"`
+	PhoneNumber  string `json:"phoneNumber"`
+	OtpCode      string `json:"otpCode"`
+	OtpSessionID string `json:"otpSessionId,omitempty"`
+	PublicKey    string `json:"publicKey"`
+	FCMToken     string `json:"fcmToken"`
+	Platform     string `json:"platform"`
 }
 
 type profileUpdateRequest struct {
@@ -64,7 +70,7 @@ type unregisterFcmRequest struct {
 // RegisterRoutes mounts all /api/v1/auth endpoints onto mux.
 func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config, wa *whatsapp.Service, r2Services ...*media.R2Service) {
 	requireAuth := middleware.RequireUserAuth(cfg.JWTSecret)
-	sendOtpLimit := middleware.RateLimitByIP(20, 10)
+	sendOtpLimit := middleware.RateLimitByIP(5, 3)
 	verifyOtpLimit := middleware.RateLimitByIP(30, 15)
 
 	var r2 *media.R2Service
@@ -88,6 +94,28 @@ func RegisterRoutes(mux *http.ServeMux, pool *sql.DB, cfg *config.Config, wa *wh
 	mux.Handle("DELETE /api/v1/auth/account", requireAuth(http.HandlerFunc(handleDeleteAccount(pool))))
 }
 
+const (
+	otpTTLSeconds       = 300
+	otpCooldownSeconds  = 300
+	otpMaxAttempts      = 5
+	defaultMaxOTPDaily  = 5
+	maxIdempotencyChars = 128
+)
+
+func hashOTP(secret, phone, code string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("remindd:otp:v1:" + phone + ":" + code))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func verifyOTPHash(secret, phone, code, storedHash string) bool {
+	if storedHash == "" {
+		return false
+	}
+	expected := hashOTP(secret, phone, code)
+	return hmac.Equal([]byte(storedHash), []byte(expected))
+}
+
 func handleSendOTP(pool *sql.DB, cfg *config.Config, wa *whatsapp.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req sendOtpRequest
@@ -103,20 +131,142 @@ func handleSendOTP(pool *sql.DB, cfg *config.Config, wa *whatsapp.Service) http.
 		normalized := utils.NormalizePhoneNumber(req.PhoneNumber)
 		isDev := cfg.NodeEnv == "development" || cfg.NodeEnv == "test"
 
-		if !isDev {
-			var createdAt time.Time
-			err := pool.QueryRow(
-				`SELECT created_at FROM otps WHERE phone_number = ? AND created_at > NOW() - INTERVAL 5 MINUTE ORDER BY id DESC LIMIT 1`,
-				normalized,
-			).Scan(&createdAt)
+		idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+		if idempotencyKey == "" {
+			idempotencyKey = strings.TrimSpace(req.IdempotencyKey)
+		}
+		if len(idempotencyKey) > maxIdempotencyChars {
+			utils.WriteError(w, http.StatusBadRequest, "Validation failed", "Idempotency-Key is too long")
+			return
+		}
+
+		maxDaily := cfg.OTPMaxPerPhoneDaily
+		if maxDaily <= 0 {
+			maxDaily = defaultMaxOTPDaily
+		}
+		globalHourlyLimit := cfg.OTPGlobalHourlyLimit
+
+		tx, err := pool.BeginTx(r.Context(), nil)
+		if err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to start verification request", nil)
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		// Serialize concurrent OTP requests for the same phone number so scripts cannot double-send.
+		if _, err := tx.ExecContext(
+			r.Context(),
+			`INSERT INTO sync_phone_locks (phone_number) VALUES (?) ON DUPLICATE KEY UPDATE phone_number = VALUES(phone_number)`,
+			normalized,
+		); err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to lock verification request", nil)
+			return
+		}
+		var lockedPhone string
+		if err := tx.QueryRowContext(
+			r.Context(),
+			`SELECT phone_number FROM sync_phone_locks WHERE phone_number = ? FOR UPDATE`,
+			normalized,
+		).Scan(&lockedPhone); err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to lock verification request", nil)
+			return
+		}
+
+		// Idempotent replay: return the existing active session without calling Meta again.
+		if idempotencyKey != "" {
+			var existingSession sql.NullString
+			var existingExpires time.Time
+			err := tx.QueryRowContext(
+				r.Context(),
+				`SELECT session_id, expires_at FROM otps
+				 WHERE phone_number = ? AND idempotency_key = ? AND verified = 0 AND expires_at > NOW()
+				 ORDER BY id DESC LIMIT 1`,
+				normalized, idempotencyKey,
+			).Scan(&existingSession, &existingExpires)
 			if err == nil {
-				elapsed := int(time.Since(createdAt).Seconds())
-				remaining := 300 - elapsed
+				_ = tx.Commit()
+				remaining := int(time.Until(existingExpires).Seconds())
 				if remaining < 1 {
 					remaining = 1
 				}
-				utils.WriteError(w, http.StatusTooManyRequests, fmt.Sprintf("Please wait %d seconds before requesting a new code.", remaining), nil)
+				utils.WriteSuccess(w, http.StatusOK, map[string]any{
+					"phoneNumber":      normalized,
+					"otpSessionId":     existingSession.String,
+					"expiresInSeconds": remaining,
+					"alreadySent":      true,
+					"whatsappSent":     false,
+				}, "Verification code already sent. Please check WhatsApp.", nil)
 				return
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				utils.WriteError(w, http.StatusInternalServerError, "Failed to check existing verification code", nil)
+				return
+			}
+		}
+
+		if !isDev {
+			// Per-phone cooldown: reuse the active session ID and avoid paying for a duplicate send.
+			var existingSession sql.NullString
+			var createdAt time.Time
+			err := tx.QueryRowContext(
+				r.Context(),
+				`SELECT session_id, created_at FROM otps
+				 WHERE phone_number = ? AND verified = 0 AND created_at > NOW() - INTERVAL 5 MINUTE
+				 ORDER BY id DESC LIMIT 1`,
+				normalized,
+			).Scan(&existingSession, &createdAt)
+			if err == nil {
+				_ = tx.Commit()
+				elapsed := int(time.Since(createdAt).Seconds())
+				remaining := otpCooldownSeconds - elapsed
+				if remaining < 1 {
+					remaining = 1
+				}
+				utils.WriteJSON(w, http.StatusTooManyRequests, utils.Envelope{
+					Success: false,
+					Error:   fmt.Sprintf("Please wait %d seconds before requesting a new code.", remaining),
+					Data: map[string]any{
+						"otpSessionId":      existingSession.String,
+						"retryAfterSeconds": remaining,
+						"alreadySent":       true,
+					},
+				})
+				return
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				utils.WriteError(w, http.StatusInternalServerError, "Failed to check verification cooldown", nil)
+				return
+			}
+
+			// Per-phone 24-hour cap (kept accurate because old rows are invalidated instead of deleted immediately).
+			var dailyCount int
+			if err := tx.QueryRowContext(
+				r.Context(),
+				`SELECT COUNT(*) FROM otps WHERE phone_number = ? AND created_at > NOW() - INTERVAL 24 HOUR`,
+				normalized,
+			).Scan(&dailyCount); err != nil {
+				utils.WriteError(w, http.StatusInternalServerError, "Failed to check daily limit", nil)
+				return
+			}
+			if dailyCount >= maxDaily {
+				_ = tx.Commit()
+				utils.WriteError(w, http.StatusTooManyRequests, "Daily verification code limit reached. Please try again later.", nil)
+				return
+			}
+
+			// Global hourly circuit-breaker to protect against rotating-IP bot spikes.
+			if globalHourlyLimit > 0 {
+				var globalCount int
+				if err := tx.QueryRowContext(
+					r.Context(),
+					`SELECT COUNT(*) FROM otps WHERE created_at > NOW() - INTERVAL 1 HOUR`,
+				).Scan(&globalCount); err != nil {
+					utils.WriteError(w, http.StatusInternalServerError, "Failed to check verification limit", nil)
+					return
+				}
+				if globalCount >= globalHourlyLimit {
+					_ = tx.Commit()
+					utils.WriteError(w, http.StatusTooManyRequests, "Verification service is temporarily busy. Please try again shortly.", nil)
+					return
+				}
 			}
 		}
 
@@ -125,13 +275,36 @@ func handleSendOTP(pool *sql.DB, cfg *config.Config, wa *whatsapp.Service) http.
 			utils.WriteError(w, http.StatusInternalServerError, "Failed to generate verification code", nil)
 			return
 		}
+		sessionID := uuid.NewString()
+		otpHash := hashOTP(cfg.JWTSecret, normalized, otpCode)
+		expiresAt := time.Now().Add(otpTTLSeconds * time.Second)
 
-		_, _ = pool.Exec("DELETE FROM otps WHERE phone_number = ?", normalized)
-		expiresAt := time.Now().Add(5 * time.Minute)
-		if _, err := pool.Exec(
-			`INSERT INTO otps (phone_number, otp_code, expires_at, verified, attempts) VALUES (?, ?, ?, 0, 0)`,
-			normalized, otpCode, expiresAt,
+		// Invalidate any previously active OTPs for this phone while preserving 24h audit/cap history.
+		if _, err := tx.ExecContext(
+			r.Context(),
+			`UPDATE otps SET verified = 1 WHERE phone_number = ? AND verified = 0`,
+			normalized,
 		); err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to reset previous verification code", nil)
+			return
+		}
+
+		var idemArg any
+		if idempotencyKey != "" {
+			idemArg = idempotencyKey
+		}
+		if _, err := tx.ExecContext(
+			r.Context(),
+			`INSERT INTO otps (phone_number, otp_code, session_id, idempotency_key, expires_at, verified, attempts)
+			 VALUES (?, ?, ?, ?, ?, 0, 0)`,
+			normalized, otpHash, sessionID, idemArg, expiresAt,
+		); err != nil {
+			utils.WriteError(w, http.StatusInternalServerError, "Failed to store verification code", nil)
+			return
+		}
+
+		// Commit before external Meta HTTP call so we never hold a DB row lock over the network.
+		if err := tx.Commit(); err != nil {
 			utils.WriteError(w, http.StatusInternalServerError, "Failed to store verification code", nil)
 			return
 		}
@@ -147,7 +320,9 @@ func handleSendOTP(pool *sql.DB, cfg *config.Config, wa *whatsapp.Service) http.
 
 		data := map[string]any{
 			"phoneNumber":      normalized,
-			"expiresInSeconds": 300,
+			"otpSessionId":     sessionID,
+			"expiresInSeconds": otpTTLSeconds,
+			"alreadySent":      false,
 			"whatsappSent":     whatsappSent,
 		}
 		if isDev {
@@ -171,16 +346,31 @@ func handleVerifyOTP(pool *sql.DB, cfg *config.Config) http.HandlerFunc {
 
 		normalized := utils.NormalizePhoneNumber(req.PhoneNumber)
 		enteredCode := strings.TrimSpace(req.OtpCode)
+		sessionID := strings.TrimSpace(req.OtpSessionID)
 		isDevBypass := (cfg.NodeEnv == "development" || cfg.NodeEnv == "test") && enteredCode == "123456"
 
 		if !isDevBypass {
 			var otpID int64
-			var storedCode string
+			var storedHash string
 			var attempts int
-			err := pool.QueryRow(
-				`SELECT id, otp_code, attempts FROM otps WHERE phone_number = ? AND expires_at > NOW() ORDER BY id DESC LIMIT 1`,
-				normalized,
-			).Scan(&otpID, &storedCode, &attempts)
+			var err error
+			if sessionID != "" {
+				err = pool.QueryRowContext(
+					r.Context(),
+					`SELECT id, otp_code, attempts FROM otps
+					 WHERE session_id = ? AND phone_number = ? AND verified = 0 AND expires_at > NOW()
+					 LIMIT 1`,
+					sessionID, normalized,
+				).Scan(&otpID, &storedHash, &attempts)
+			} else {
+				err = pool.QueryRowContext(
+					r.Context(),
+					`SELECT id, otp_code, attempts FROM otps
+					 WHERE phone_number = ? AND verified = 0 AND expires_at > NOW()
+					 ORDER BY id DESC LIMIT 1`,
+					normalized,
+				).Scan(&otpID, &storedHash, &attempts)
+			}
 			if errors.Is(err, sql.ErrNoRows) {
 				utils.WriteError(w, http.StatusBadRequest, "No active verification code found or code has expired. Please request a new one.", nil)
 				return
@@ -189,16 +379,28 @@ func handleVerifyOTP(pool *sql.DB, cfg *config.Config) http.HandlerFunc {
 				return
 			}
 
-			if storedCode != enteredCode {
-				_, _ = pool.Exec("UPDATE otps SET attempts = attempts + 1 WHERE id = ?", otpID)
+			if !verifyOTPHash(cfg.JWTSecret, normalized, enteredCode, storedHash) {
+				_, _ = pool.ExecContext(r.Context(), "UPDATE otps SET attempts = attempts + 1 WHERE id = ?", otpID)
 				attempts++
-				if attempts >= 5 {
-					_, _ = pool.Exec("DELETE FROM otps WHERE phone_number = ?", normalized)
+				if attempts >= otpMaxAttempts {
+					// Mark invalidated (verified = 1) instead of deleting so 24h cap history stays intact.
+					_, _ = pool.ExecContext(r.Context(), "UPDATE otps SET verified = 1 WHERE id = ?", otpID)
 					utils.WriteError(w, http.StatusBadRequest, "Too many failed attempts. This code has been invalidated. Please request a new one.", nil)
 					return
 				}
-				remaining := 5 - attempts
+				remaining := otpMaxAttempts - attempts
 				utils.WriteError(w, http.StatusBadRequest, fmt.Sprintf("Invalid verification code. %d attempt(s) remaining.", remaining), nil)
+				return
+			}
+
+			// Enforce strict one-time use atomically so concurrent verifies cannot reuse the same OTP.
+			res, err := pool.ExecContext(r.Context(), "UPDATE otps SET verified = 1 WHERE id = ? AND verified = 0", otpID)
+			if err != nil {
+				utils.WriteError(w, http.StatusInternalServerError, "OTP verification failed", nil)
+				return
+			}
+			if rows, _ := res.RowsAffected(); rows != 1 {
+				utils.WriteError(w, http.StatusBadRequest, "This verification code has already been used. Please request a new one.", nil)
 				return
 			}
 		}
