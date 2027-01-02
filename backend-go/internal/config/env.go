@@ -34,6 +34,8 @@ type FirebaseConfig struct {
 }
 
 type WhatsAppConfig struct {
+	Provider         string
+	SessionDBPath    string
 	PhoneNumberID    string
 	AccessToken      string
 	APIVersion       string
@@ -84,6 +86,10 @@ func Load() (*Config, error) {
 		corsOrigins = []string{"*"}
 	}
 
+	provider := strings.ToLower(strings.TrimSpace(getEnv("WHATSAPP_PROVIDER", "meta")))
+	if provider != "meta" && provider != "whatsmeow" {
+		return nil, fmt.Errorf("unsupported WHATSAPP_PROVIDER %q", provider)
+	}
 	return &Config{
 		Port:        getEnvInt("PORT", 5001),
 		NodeEnv:     nodeEnv,
@@ -114,6 +120,8 @@ func Load() (*Config, error) {
 			PrivateKey:  strings.ReplaceAll(os.Getenv("FIREBASE_PRIVATE_KEY"), `\n`, "\n"),
 		},
 		WhatsApp: WhatsAppConfig{
+			Provider:         provider,
+			SessionDBPath:    getEnv("WHATSAPP_SESSION_DB_PATH", ".whatsmeow/session.db"),
 			PhoneNumberID:    strings.TrimSpace(os.Getenv("WHATSAPP_PHONE_NUMBER_ID")),
 			AccessToken:      strings.TrimSpace(os.Getenv("WHATSAPP_ACCESS_TOKEN")),
 			APIVersion:       getEnv("WHATSAPP_API_VERSION", "v22.0"),

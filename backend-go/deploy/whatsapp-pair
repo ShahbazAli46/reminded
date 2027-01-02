@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Run on the backend host. Pairing codes are private."""
+import http.client
+import json
+import re
+import sys
+from pathlib import Path
+
+env = {}
+for line in (Path.home() / "backend-go/.env").read_text().splitlines():
+    key, _, value = line.partition("=")
+    env[key.strip()] = value.strip().strip("'\"")
+key = env.get("ADMIN_API_KEY")
+if not key:
+    sys.exit("Missing ADMIN_API_KEY")
+conn = http.client.HTTPConnection("127.0.0.1", int(env.get("PORT", 5001)), timeout=60)
+headers = {"x-admin-api-key": key, "Content-Type": "application/json"}
+if sys.argv[1:] == ["status"]:
+    conn.request("GET", "/api/v1/whatsapp/status", headers=headers)
+elif not sys.argv[1:]:
+    phone = input("WhatsApp number with country code (e.g. 923001234567): ").strip().lstrip("+")
+    if not re.fullmatch("[1-9][0-9]{6,14}", phone):
+        sys.exit("Use international digits without spaces.")
+    conn.request("POST", "/api/v1/whatsapp/connect-code",
+                 json.dumps({"phoneNumber": phone}), headers)
+else:
+    sys.exit("Usage: whatsapp-pair [status]")
+response = conn.getresponse()
+print(json.dumps(json.loads(response.read()), indent=2))
+sys.exit(0 if response.status == 200 else 1)

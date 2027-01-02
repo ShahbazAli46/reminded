@@ -159,3 +159,55 @@ func TestWhatsAppAdminRoutes(t *testing.T) {
 		t.Fatalf("send-test ok: got %d want 200 body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestWhatsmeowStartsUnpairedAndDoesNotFallbackToMeta(t *testing.T) {
+	svc := NewService(config.WhatsAppConfig{
+		Provider:        "whatsmeow",
+		SessionDBPath:   t.TempDir() + "/session.db",
+		PhoneNumberID:   "meta-id",
+		AccessToken:     "meta-token",
+		OTPTemplateName: "meta-template",
+	})
+	if svc.IsReady() {
+		t.Fatal("unpaired client must not be ready")
+	}
+	status := svc.GetStatus()
+	if status.Provider != "whatsmeow" || status.Status != StatusDisconnected {
+		t.Fatalf("unexpected unpaired status: %+v", status)
+	}
+	if _, err := svc.SendOTP(context.Background(), "923001234567", "123456"); err == nil {
+		t.Fatal("unpaired provider must fail instead of sending through Meta")
+	}
+	svc.web.pairingCode = "secret"
+	raw, err := json.Marshal(svc.GetStatus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("secret")) {
+		t.Fatal("status exposes pairing code")
+	}
+}
+
+func TestPairingEndpointRequiresAdmin(t *testing.T) {
+	cfg := &config.Config{AdminAPIKey: "admin-secret"}
+	mux := http.NewServeMux()
+	RegisterRoutes(mux, cfg, NewService(config.WhatsAppConfig{Provider: "whatsmeow"}))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/whatsapp/connect-code", bytes.NewBufferString(`{"phoneNumber":"923001234567"}`)))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("got %d, want 401", rec.Code)
+	}
+}
+
+func TestWhatsmeowAutoConnectInitializesUnpairedStore(t *testing.T) {
+	svc := NewService(config.WhatsAppConfig{Provider: "whatsmeow", SessionDBPath: t.TempDir() + "/auth/session.db"})
+	defer svc.Close()
+	svc.AutoConnect(context.Background())
+	status := svc.GetStatus()
+	if status.LastError != nil {
+		t.Fatalf("initialization failed: %s", *status.LastError)
+	}
+	if svc.web.client == nil || svc.web.client.Store.ID != nil || svc.IsReady() {
+		t.Fatal("fresh store must initialize without pairing or connecting")
+	}
+}

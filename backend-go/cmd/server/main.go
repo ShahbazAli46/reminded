@@ -58,6 +58,8 @@ func main() {
 
 	fcmSvc := fcm.NewService(pool, cfg)
 	waSvc := whatsapp.NewService(cfg.WhatsApp)
+	defer waSvc.Close()
+	go waSvc.AutoConnect(context.Background())
 
 	mux := http.NewServeMux()
 	startTime := time.Now()

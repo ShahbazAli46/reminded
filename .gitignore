@@ -45,3 +45,6 @@ logs/
 # Local package scratch files and generated previews
 .bun-temp/
 output/
+
+# WhatsApp linked-device credentials
+.whatsmeow/

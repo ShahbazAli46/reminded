@@ -26,6 +26,23 @@ func RegisterRoutes(mux *http.ServeMux, cfg *config.Config, svc *Service) {
 		})
 	})))
 
+	mux.Handle("POST /api/v1/whatsapp/connect-code", requireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			PhoneNumber string `json:"phoneNumber"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || req.PhoneNumber == "" {
+			utils.WriteError(w, http.StatusBadRequest, "phoneNumber is required", nil)
+			return
+		}
+		code, status, err := svc.ConnectWithPairingCode(r.Context(), req.PhoneNumber)
+		if err != nil {
+			utils.WriteError(w, http.StatusBadRequest, err.Error(), nil)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		utils.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"pairingCode": code, "status": status}})
+	})))
+
 	mux.Handle("POST /api/v1/whatsapp/send-test", requireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req sendTestRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.PhoneNumber == "" || (req.Message == "" && req.OTPCode == "") {

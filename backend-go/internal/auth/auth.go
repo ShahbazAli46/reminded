@@ -130,6 +130,10 @@ func handleSendOTP(pool *sql.DB, cfg *config.Config, wa *whatsapp.Service) http.
 
 		normalized := utils.NormalizePhoneNumber(req.PhoneNumber)
 		isDev := cfg.NodeEnv == "development" || cfg.NodeEnv == "test"
+		if !isDev && cfg.WhatsApp.Provider == "whatsmeow" && (wa == nil || !wa.IsReady()) {
+			utils.WriteError(w, http.StatusServiceUnavailable, "WhatsApp verification is temporarily unavailable. Please try again later.", nil)
+			return
+		}
 
 		idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 		if idempotencyKey == "" {

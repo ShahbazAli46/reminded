@@ -461,3 +461,13 @@ func TestOTPProductionCapsCooldownAndOneTimeVerify(t *testing.T) {
 		t.Fatalf("ip rate limit: got %d want 429", rec.Code)
 	}
 }
+
+func TestUnpairedWhatsmeowRejectsOTPBeforeDatabase(t *testing.T) {
+	cfg := &config.Config{NodeEnv: "production", WhatsApp: config.WhatsAppConfig{Provider: "whatsmeow"}}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/send-otp", strings.NewReader(`{"phoneNumber":"923001234567"}`))
+	rec := httptest.NewRecorder()
+	handleSendOTP(nil, cfg, whatsapp.NewService(cfg.WhatsApp))(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unpaired provider returned %d", rec.Code)
+	}
+}

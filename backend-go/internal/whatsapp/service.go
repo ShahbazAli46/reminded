@@ -19,23 +19,32 @@ import (
 type Status string
 
 const (
-	StatusNotConfigured Status = "not_configured"
-	StatusReady         Status = "ready"
+	StatusNotConfigured    Status = "not_configured"
+	StatusReady            Status = "ready"
+	StatusDisconnected     Status = "disconnected"
+	StatusInitializing     Status = "initializing"
+	StatusPairingCodeReady Status = "pairing_code_ready"
+	StatusAuthenticated    Status = "authenticated"
+	StatusAuthFailure      Status = "auth_failure"
 )
 
 type StatusInfo struct {
-	Status        Status  `json:"status"`
-	Configured    bool    `json:"configured"`
-	PhoneNumberID string  `json:"phoneNumberId,omitempty"`
-	APIVersion    string  `json:"apiVersion"`
-	OTPTemplate   string  `json:"otpTemplate,omitempty"`
-	LastError     *string `json:"lastError"`
+	Provider       string  `json:"provider"`
+	ConnectedPhone *string `json:"connectedPhone,omitempty"`
+	PairingCode    *string `json:"pairingCode,omitempty"`
+	Status         Status  `json:"status"`
+	Configured     bool    `json:"configured"`
+	PhoneNumberID  string  `json:"phoneNumberId,omitempty"`
+	APIVersion     string  `json:"apiVersion"`
+	OTPTemplate    string  `json:"otpTemplate,omitempty"`
+	LastError      *string `json:"lastError"`
 }
 
 var nonDigitsRegex = regexp.MustCompile(`[^\d]`)
 
 // Service sends WhatsApp messages and OTP templates via Meta's official WhatsApp Cloud API.
 type Service struct {
+	web        *webService
 	cfg        config.WhatsAppConfig
 	httpClient *http.Client
 
@@ -44,6 +53,12 @@ type Service struct {
 }
 
 func NewService(cfg config.WhatsAppConfig) *Service {
+	if cfg.Provider == "" {
+		cfg.Provider = "meta"
+	}
+	if cfg.Provider == "whatsmeow" {
+		return &Service{cfg: cfg, web: newWebService(cfg.SessionDBPath)}
+	}
 	if cfg.APIVersion == "" {
 		cfg.APIVersion = "v22.0"
 	}
@@ -64,10 +79,16 @@ func NewService(cfg config.WhatsAppConfig) *Service {
 }
 
 func (s *Service) IsReady() bool {
+	if s.web != nil {
+		return s.web.IsReady()
+	}
 	return s.cfg.PhoneNumberID != "" && s.cfg.AccessToken != ""
 }
 
 func (s *Service) GetStatus() StatusInfo {
+	if s.web != nil {
+		return s.web.GetStatus()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -84,6 +105,7 @@ func (s *Service) GetStatus() StatusInfo {
 	}
 
 	return StatusInfo{
+		Provider:      "meta",
 		Status:        status,
 		Configured:    configured,
 		PhoneNumberID: s.cfg.PhoneNumberID,
@@ -100,7 +122,7 @@ func sanitizeDigits(phoneNumber string) string {
 // SendOTP sends a verification code using Meta's approved authentication template when configured,
 // or falls back to a plain text message if no template name is set.
 func (s *Service) SendOTP(ctx context.Context, phoneNumber, otpCode string) (string, error) {
-	if s.cfg.OTPTemplateName == "" {
+	if s.web != nil || s.cfg.OTPTemplateName == "" {
 		msg := fmt.Sprintf("Your Reminder++ verification code is: %s\n\nThis code expires in 5 minutes.", otpCode)
 		return s.SendMessage(ctx, phoneNumber, msg)
 	}
@@ -150,6 +172,10 @@ func (s *Service) SendMessage(ctx context.Context, phoneNumber, text string) (st
 	}
 	if strings.TrimSpace(text) == "" {
 		return "", errors.New("Message text is required.")
+	}
+
+	if s.web != nil {
+		return s.web.SendMessage(ctx, digits, text)
 	}
 
 	payload := map[string]any{
@@ -229,4 +255,36 @@ func (s *Service) setLastError(msg string) {
 	s.mu.Lock()
 	s.lastError = msg
 	s.mu.Unlock()
+}
+
+// AutoConnect reconnects a saved Whatsmeow session without starting a new pairing flow.
+func (s *Service) AutoConnect(ctx context.Context) {
+	if s.web != nil {
+		s.web.AutoConnect(ctx)
+	}
+}
+
+func (s *Service) ConnectWithPairingCode(ctx context.Context, phoneNumber string) (string, Status, error) {
+	if s.web == nil {
+		return "", StatusNotConfigured, errors.New("pairing is only available with WHATSAPP_PROVIDER=whatsmeow")
+	}
+	return s.web.ConnectWithPairingCode(ctx, phoneNumber)
+}
+
+// Close disconnects without logging out, preserving the stored session.
+func (s *Service) Close() {
+	if s.web == nil {
+		return
+	}
+	s.web.opMu.Lock()
+	defer s.web.opMu.Unlock()
+	s.web.mu.Lock()
+	client, container := s.web.client, s.web.container
+	s.web.mu.Unlock()
+	if client != nil {
+		client.Disconnect()
+	}
+	if container != nil {
+		_ = container.Close()
+	}
 }
